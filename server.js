@@ -48,9 +48,8 @@ const mikrotikClient = axios.create({
 // In-Memory store for generated vouchers waiting for frontend polling
 const voucherStore = new Map();
 
-// In-Memory queue for new users waiting to be pulled by MikroTik router
-const pendingRouterUsers = [];
-const pendingRouterCommands = [];
+// Per-router pull sync queues so multiple routers / areas each receive all active vouchers and commands
+const routerQueues = new Map();
 
 // Router Heartbeat Cache (CGNAT Bypass)
 let latestRouterActiveUsers = [];
@@ -83,16 +82,68 @@ const LIMIT_UPTIME_MAP = {
     '1-Month-5Mbps': '30d'
 };
 
+function getRouterQueue(routerId = 'main') {
+    const id = String(routerId || 'main').trim() || 'main';
+    if (!routerQueues.has(id)) {
+        const now = Date.now();
+        const activeVouchers = store.getVouchers({ status: 'active' })
+            .filter(v => !v.expires_at || new Date(v.expires_at).getTime() > now)
+            .map(v => {
+                const targetProfile = PROFILE_MAP[v.profile] || v.profile || '1-Hour-3Mbps';
+                return {
+                    code: v.code,
+                    profile: targetProfile,
+                    limitUptime: LIMIT_UPTIME_MAP[targetProfile] || '1h',
+                    reference: v.reference || 'ACTIVE_SYNC'
+                };
+            });
+        routerQueues.set(id, {
+            users: activeVouchers,
+            commands: [],
+            roamingConfigured: false,
+            lastSync: 0
+        });
+    }
+    return routerQueues.get(id);
+}
+
+// Initialize default router queue immediately
+getRouterQueue('main');
+
 function queueUserForRouter(code, profile, reference) {
     const targetProfile = PROFILE_MAP[profile] || profile || '1-Hour-3Mbps';
     const limitUptime = LIMIT_UPTIME_MAP[targetProfile] || '1h';
-    pendingRouterUsers.push({
+    const entry = {
         code: code,
         profile: targetProfile,
         limitUptime: limitUptime,
         reference: reference || 'MANUAL'
-    });
-    console.log(`[QUEUE] Queued user ${code} (${targetProfile}, limit ${limitUptime}) for router sync.`);
+    };
+    for (const q of routerQueues.values()) {
+        if (!q.users.some(u => u.code === code)) {
+            q.users.push({ ...entry });
+        }
+    }
+    console.log(`[QUEUE] Queued user ${code} (${targetProfile}, limit ${limitUptime}) for ${routerQueues.size} router(s).`);
+}
+
+function queueCommandForAllRouters(cmd) {
+    for (const q of routerQueues.values()) {
+        q.commands.push(cmd);
+    }
+}
+
+function isUserPendingOnRouter(code, routerId = 'main') {
+    const q = getRouterQueue(routerId);
+    return q.users.some(u => u.code === code);
+}
+
+function getPendingSyncCount() {
+    let total = 0;
+    for (const q of routerQueues.values()) {
+        total += q.users.length;
+    }
+    return total;
 }
 
 // Helper Function: Generate Secure Voucher Codes (e.g. NV-8A3F)
@@ -130,8 +181,7 @@ function provisionVoucherFromPaystackData(data, { forceQueue = false } = {}) {
     if (voucherStore.has(reference)) {
         const cached = voucherStore.get(reference);
         if (forceQueue && (!cached.expires_at || new Date(cached.expires_at).getTime() > Date.now())) {
-            const alreadyQueued = pendingRouterUsers.some(u => u.code === cached.voucher);
-            if (!alreadyQueued) {
+            if (!isUserPendingOnRouter(cached.voucher)) {
                 queueUserForRouter(cached.voucher, cached.profile, reference);
             }
         }
@@ -161,8 +211,7 @@ function provisionVoucherFromPaystackData(data, { forceQueue = false } = {}) {
         };
         voucherStore.set(reference, entry);
         if (forceQueue && !isExpired) {
-            const alreadyQueued = pendingRouterUsers.some(u => u.code === existingTx.voucher);
-            if (!alreadyQueued) {
+            if (!isUserPendingOnRouter(existingTx.voucher)) {
                 queueUserForRouter(existingTx.voucher, entry.profile, reference);
             }
         }
@@ -371,7 +420,7 @@ app.get('/api/payment-callback', async (req, res) => {
 
                 // Wait up to 5.5s for MikroTik 5s sync loop to pull the new voucher before auto-login
                 const waitStart = Date.now();
-                while (pendingRouterUsers.some(u => u.code === provisioned.voucher) && Date.now() - waitStart < 5500) {
+                while (isUserPendingOnRouter(provisioned.voucher) && Date.now() - waitStart < 5500) {
                     await new Promise(r => setTimeout(r, 500));
                 }
 
@@ -550,8 +599,9 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
             stats: {
                 ...stats,
                 activeHotspotUsers: latestRouterActiveUsers.length,
-                pendingSyncCount: pendingRouterUsers.length,
-                routerOnline: isOnline
+                pendingSyncCount: getPendingSyncCount(),
+                routerOnline: isOnline,
+                connectedRouters: routerQueues.size
             }
         });
     } catch (error) {
@@ -578,8 +628,8 @@ app.post('/api/admin/delete-voucher', requireAdmin, (req, res) => {
     const { code } = req.body;
     if (!code) return res.status(400).json({ status: false, error: 'Missing voucher code' });
     const deleted = store.deleteVoucher(code);
-    // Queue removal command on router as well
-    pendingRouterCommands.push(`:do { /ip hotspot user remove [find where name="${code}"] } on-error={}; :do { /ip hotspot active remove [find where user="${code}"] } on-error={};`);
+    // Queue removal command on all routers
+    queueCommandForAllRouters(`:do { /ip hotspot user remove [find where name="${code}"] } on-error={}; :do { /ip hotspot active remove [find where user="${code}"] } on-error={}; :do { /ip hotspot cookie remove [find where user="${code}"] } on-error={};`);
     res.json({ status: true, success: deleted });
 });
 
@@ -660,8 +710,8 @@ app.post('/api/admin/disconnect-user', requireAdmin, (req, res) => {
     const { user } = req.body;
     if (!user) return res.status(400).json({ status: false, error: 'Missing username' });
 
-    // Queue disconnect script for router
-    pendingRouterCommands.push(`:do { /ip hotspot active remove [find where user="${user}"] } on-error={};`);
+    // Queue disconnect script for all routers
+    queueCommandForAllRouters(`:do { /ip hotspot active remove [find where user="${user}"] } on-error={}; :do { /ip hotspot cookie remove [find where user="${user}"] } on-error={};`);
     
     // Remove from in-memory cache immediately
     latestRouterActiveUsers = latestRouterActiveUsers.filter(u => u.user !== user);
@@ -673,7 +723,7 @@ app.post('/api/admin/disconnect-user', requireAdmin, (req, res) => {
 app.post('/api/admin/exec-router-cmd', requireAdmin, (req, res) => {
     const { cmd } = req.body;
     if (!cmd) return res.status(400).json({ status: false, error: 'Missing cmd' });
-    pendingRouterCommands.push(cmd);
+    queueCommandForAllRouters(cmd);
     res.json({ status: true, queued: cmd });
 });
 
@@ -739,7 +789,7 @@ function sweepExpiredVouchers() {
     const expiredCodes = store.expireOldVouchers();
     if (expiredCodes.length > 0) {
         expiredCodes.forEach(code => {
-            pendingRouterCommands.push(
+            queueCommandForAllRouters(
                 `:do { /ip hotspot user remove [find where name="${code}"] } on-error={}; :do { /ip hotspot active remove [find where user="${code}"] } on-error={}; :do { /ip hotspot cookie remove [find where user="${code}"] } on-error={};`
             );
             latestRouterActiveUsers = latestRouterActiveUsers.filter(u => u.user !== code);
@@ -751,7 +801,7 @@ function sweepExpiredVouchers() {
 setInterval(sweepExpiredVouchers, 30000);
 
 // -------------------------------------------------------------------
-// MIKROTIK ROUTER PULL SYNC (.RSC)
+// MIKROTIK ROUTER PULL SYNC (.RSC) — MULTI-AREA / MULTI-ROUTER READY
 // -------------------------------------------------------------------
 app.get('/api/router-sync.rsc', (req, res) => {
     const pin = req.query.pin;
@@ -761,27 +811,44 @@ app.get('/api/router-sync.rsc', (req, res) => {
 
     sweepExpiredVouchers();
 
-    if (pendingRouterUsers.length === 0 && pendingRouterCommands.length === 0) {
+    const routerId = (req.query.router || 'main').toString().trim() || 'main';
+    const q = getRouterQueue(routerId);
+    q.lastSync = Date.now();
+
+    if (q.roamingConfigured && q.users.length === 0 && q.commands.length === 0) {
         res.setHeader('Content-Type', 'text/plain');
         return res.send('# NovaLink: No pending users\r\n');
     }
 
-    let script = '# NovaLink Hotspot Auto-Sync Script\r\n';
-    
-    // 1. Execute any pending disconnects or revocations
-    while (pendingRouterCommands.length > 0) {
-        const cmd = pendingRouterCommands.shift();
+    let script = `# NovaLink Hotspot Auto-Sync Script (Router: ${routerId})\r\n`;
+
+    // Configure seamless AP roaming (MAC-cookie auth tied to each plan's duration, no trial bypass) once per boot
+    if (!q.roamingConfigured) {
+        q.roamingConfigured = true;
+        script += `:do { /ip hotspot profile set [find] login-by=cookie,http-chap,http-pap http-cookie-lifetime=30d } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="default"] add-mac-cookie=no } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="1-Hour-3Mbps"] add-mac-cookie=yes mac-cookie-timeout=1h } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="24-Hours-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1d } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="7-Days-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1w } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="1-Month-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
+        script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
+        script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="flash/hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
+    }
+
+    // 1. Execute any pending disconnects, revocations, or admin commands
+    while (q.commands.length > 0) {
+        const cmd = q.commands.shift();
         script += `${cmd}\r\n`;
     }
 
-    // 2. Add new users with enforced limit-uptime and profile
-    const count = pendingRouterUsers.length;
-    while (pendingRouterUsers.length > 0) {
-        const u = pendingRouterUsers.shift();
+    // 2. Add new/active users with enforced limit-uptime and profile
+    const count = q.users.length;
+    while (q.users.length > 0) {
+        const u = q.users.shift();
         script += `:do { /ip hotspot user add name="${u.code}" password="${u.code}" profile="${u.profile}" limit-uptime="${u.limitUptime}" comment="NovaLink Sync Ref: ${u.reference}" } on-error={}\r\n`;
     }
 
-    console.log(`[SYNC] Dispatched ${count} user additions & commands to MikroTik router.`);
+    console.log(`[SYNC:${routerId}] Dispatched ${count} user additions & roaming config to MikroTik.`);
     res.setHeader('Content-Type', 'text/plain');
     res.send(script);
 });

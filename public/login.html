@@ -463,14 +463,27 @@ $(endif)
             return;
         }
 
-        // Check recent voucher
+        // Check recent voucher & auto-reconnect if unexpired (enables seamless roaming across areas)
         try {
             const stored = localStorage.getItem('novalink_recent_voucher');
             if (stored) {
                 const parsed = JSON.parse(stored);
-                if (parsed && parsed.code) {
+                const isExpired = parsed && parsed.expires && new Date(parsed.expires).getTime() <= Date.now();
+                if (isExpired) {
+                    localStorage.removeItem('novalink_recent_voucher');
+                } else if (parsed && parsed.code) {
                     document.getElementById('recent-code').innerText = parsed.code + (parsed.plan ? ` (${parsed.plan})` : '');
                     document.getElementById('recent-voucher-box').style.display = 'flex';
+
+                    if (!error && sessionStorage.getItem('novalink_auto_tried') !== parsed.code) {
+                        sessionStorage.setItem('novalink_auto_tried', parsed.code);
+                        document.getElementById('voucher-input').value = parsed.code;
+                        document.getElementById('main-view').style.display = 'none';
+                        document.getElementById('loading-view').style.display = 'block';
+                        document.getElementById('loading-text').innerText = `Active pass (${parsed.code}) detected. Connecting automatically...`;
+                        setTimeout(() => { submitVoucher(); }, 800);
+                        return;
+                    }
                 }
             }
         } catch (e) {}

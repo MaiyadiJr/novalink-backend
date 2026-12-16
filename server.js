@@ -100,8 +100,8 @@ function generateVoucherCode() {
     return 'NV-' + crypto.randomBytes(3).toString('hex').toUpperCase();
 }
 
-// Calculate expiration date string based on package profile
-function calculateExpiry(pkgProfile) {
+// Calculate expiration date string based on package profile and payment timestamp
+function calculateExpiry(pkgProfile, baseTimeMs = Date.now()) {
     const plan = store.getPlanById(pkgProfile);
     let hours = 1;
     if (plan && plan.durationHours) {
@@ -113,8 +113,113 @@ function calculateExpiry(pkgProfile) {
     } else if (pkgProfile.includes('1-Month')) {
         hours = 720;
     }
-    const expiry = new Date(Date.now() + hours * 3600 * 1000);
-    return expiry.toISOString();
+    const startMs = Number.isFinite(baseTimeMs) ? baseTimeMs : Date.now();
+    return new Date(startMs + hours * 3600 * 1000).toISOString();
+}
+
+// Idempotent helper: provisions (or returns existing) voucher for a verified Paystack transaction
+function provisionVoucherFromPaystackData(data, { forceQueue = false } = {}) {
+    const reference = data.reference;
+    const pkg = data.metadata?.package || '1-Hour-3Mbps';
+    const targetProfile = PROFILE_MAP[pkg] || '1-Hour-3Mbps';
+    const customerPhone = data.metadata?.phone || data.customer?.phone || '';
+    const customerName = data.metadata?.name || data.authorization?.sender_name || data.customer?.first_name || 'Customer';
+    const amountPaid = (Number(data.amount) || 0) / 100;
+
+    // 1. Return existing in-memory entry if already provisioned
+    if (voucherStore.has(reference)) {
+        const cached = voucherStore.get(reference);
+        if (forceQueue && (!cached.expires_at || new Date(cached.expires_at).getTime() > Date.now())) {
+            const alreadyQueued = pendingRouterUsers.some(u => u.code === cached.voucher);
+            if (!alreadyQueued) {
+                queueUserForRouter(cached.voucher, cached.profile, reference);
+            }
+        }
+        return {
+            voucher: cached.voucher,
+            profile: cached.profile,
+            package: pkg,
+            amount: cached.amount || amountPaid,
+            expires_at: cached.expires_at,
+            phone: cached.phone || customerPhone,
+            customer_name: cached.customer_name || customerName,
+            isExpired: cached.expires_at ? new Date(cached.expires_at).getTime() <= Date.now() : false
+        };
+    }
+
+    // 2. Check persistent store before generating a new voucher
+    const existingTx = store.getTransactions().find(t => t.reference === reference && t.voucher);
+    if (existingTx) {
+        const isExpired = existingTx.expires_at ? new Date(existingTx.expires_at).getTime() <= Date.now() : false;
+        const entry = {
+            voucher: existingTx.voucher,
+            profile: existingTx.profile || targetProfile,
+            amount: existingTx.amount || amountPaid,
+            expires_at: existingTx.expires_at,
+            phone: existingTx.customer_phone || customerPhone,
+            customer_name: existingTx.customer_name || customerName
+        };
+        voucherStore.set(reference, entry);
+        if (forceQueue && !isExpired) {
+            const alreadyQueued = pendingRouterUsers.some(u => u.code === existingTx.voucher);
+            if (!alreadyQueued) {
+                queueUserForRouter(existingTx.voucher, entry.profile, reference);
+            }
+        }
+        return { ...entry, package: existingTx.package || pkg, isExpired };
+    }
+
+    // 3. First-time provisioning for this reference
+    const paidMs = data.paid_at ? new Date(data.paid_at).getTime() : Date.now();
+    const voucherCode = generateVoucherCode();
+    const expiresAt = calculateExpiry(targetProfile, paidMs);
+    const isExpired = new Date(expiresAt).getTime() <= Date.now();
+
+    store.addTransaction({
+        reference: reference,
+        amount: amountPaid,
+        channel: data.channel || 'Paystack',
+        customer_name: customerName,
+        customer_email: data.customer?.email || '',
+        customer_phone: customerPhone,
+        package: pkg,
+        profile: targetProfile,
+        voucher: voucherCode,
+        status: 'success',
+        paid_at: data.paid_at || new Date().toISOString(),
+        expires_at: expiresAt,
+        whatsapp_sent: false
+    });
+
+    store.addVoucher({
+        code: voucherCode,
+        profile: targetProfile,
+        price: amountPaid,
+        duration: targetProfile,
+        created_at: new Date().toISOString(),
+        expires_at: expiresAt,
+        source: 'PAYSTACK',
+        status: isExpired ? 'expired' : 'active',
+        customer_phone: customerPhone,
+        reference: reference
+    });
+
+    const entry = {
+        voucher: voucherCode,
+        profile: targetProfile,
+        amount: amountPaid,
+        expires_at: expiresAt,
+        phone: customerPhone,
+        customer_name: customerName
+    };
+    voucherStore.set(reference, entry);
+
+    if (!isExpired) {
+        queueUserForRouter(voucherCode, targetProfile, reference);
+        createMikrotikUser(voucherCode, voucherCode, targetProfile).catch(() => {});
+    }
+
+    return { ...entry, package: pkg, isExpired };
 }
 
 // Helper Function: Add User to MikroTik Hotspot via REST API (if direct reachable)
@@ -196,13 +301,15 @@ app.all('/api/initialize-payment-redirect', async (req, res) => {
         const amount = req.body?.amount || req.query?.amount;
         const mac = req.body?.mac || req.query?.mac || 'N/A';
         const phone = req.body?.phone || req.query?.phone || '';
-        const callbackUrl = req.body?.callback_url || req.query?.callback_url || 'http://192.168.88.1/login';
+        const returnUrl = req.body?.callback_url || req.query?.callback_url || 'http://192.168.88.1/login';
 
         if (!pkg || !amount) {
-            return res.redirect(`${callbackUrl}?error=missing_plan`);
+            return res.redirect(`${returnUrl}?error=missing_plan`);
         }
 
         const reference = `NV_REF_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+        const backendOrigin = `https://${req.get('host') || 'novalink-backend-uyja.onrender.com'}`;
+        const serverCallbackUrl = `${backendOrigin}/api/payment-callback?return_url=${encodeURIComponent(returnUrl)}`;
 
         const paystackResponse = await axios.post(
             'https://api.paystack.co/transaction/initialize',
@@ -210,7 +317,7 @@ app.all('/api/initialize-payment-redirect', async (req, res) => {
                 amount: Math.round(Number(amount) * 100),
                 email: `customer_${Date.now()}@novalink.com`,
                 reference: reference,
-                callback_url: `${callbackUrl}?reference=${reference}`,
+                callback_url: serverCallbackUrl,
                 metadata: {
                     package: pkg,
                     mac: mac,
@@ -229,13 +336,62 @@ app.all('/api/initialize-payment-redirect', async (req, res) => {
         if (paystackResponse.data?.status && paystackResponse.data.data?.authorization_url) {
             return res.redirect(paystackResponse.data.data.authorization_url);
         } else {
-            return res.redirect(`${callbackUrl}?error=gateway_failed`);
+            return res.redirect(`${returnUrl}?error=gateway_failed`);
         }
     } catch (error) {
         console.error('Payment Init Redirect Error:', error.response?.data || error.message);
-        const callbackUrl = req.body?.callback_url || req.query?.callback_url || 'http://192.168.88.1/login';
-        return res.redirect(`${callbackUrl}?error=gateway_init_error`);
+        const returnUrl = req.body?.callback_url || req.query?.callback_url || 'http://192.168.88.1/login';
+        return res.redirect(`${returnUrl}?error=gateway_init_error`);
     }
+});
+
+// Server-Side Paystack Redirect Callback (Verifies payment before returning to router portal)
+app.get('/api/payment-callback', async (req, res) => {
+    const returnUrl = req.query.return_url || 'http://192.168.88.1/login';
+    const rawRef = req.query.reference || req.query.trxref;
+    const reference = Array.isArray(rawRef) ? rawRef[0] : rawRef;
+
+    if (!reference) {
+        return res.redirect(`${returnUrl}?error=gateway_failed`);
+    }
+
+    try {
+        if (CONFIG.PAYSTACK_SECRET_KEY) {
+            const verifyRes = await axios.get(
+                `https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`,
+                {
+                    headers: { Authorization: `Bearer ${CONFIG.PAYSTACK_SECRET_KEY}` },
+                    timeout: 8000
+                }
+            );
+
+            const data = verifyRes.data?.data;
+            if (data && data.status === 'success') {
+                const provisioned = provisionVoucherFromPaystackData(data);
+
+                // Wait up to 5.5s for MikroTik 5s sync loop to pull the new voucher before auto-login
+                const waitStart = Date.now();
+                while (pendingRouterUsers.some(u => u.code === provisioned.voucher) && Date.now() - waitStart < 5500) {
+                    await new Promise(r => setTimeout(r, 500));
+                }
+
+                const qs = new URLSearchParams({
+                    reference: reference,
+                    voucher: provisioned.voucher,
+                    package: provisioned.profile,
+                    amount: String(provisioned.amount || ''),
+                    expires_at: provisioned.expires_at || '',
+                    phone: provisioned.phone || ''
+                });
+                return res.redirect(`${returnUrl}?${qs.toString()}`);
+            }
+        }
+    } catch (error) {
+        console.error('Payment Callback Verify Error:', error.response?.data || error.message);
+    }
+
+    // Fallback: return reference so portal polling can complete verification
+    return res.redirect(`${returnUrl}?reference=${encodeURIComponent(reference)}`);
 });
 
 // -------------------------------------------------------------------
@@ -257,62 +413,8 @@ app.post('/webhook/paystack', async (req, res) => {
         const event = req.body;
 
         if (event.event === 'charge.success') {
-            const data = event.data;
-            const reference = data.reference;
-            const pkg = data.metadata?.package || '1-Hour-3Mbps';
-            const targetProfile = PROFILE_MAP[pkg] || '1-Hour-3Mbps';
-            const customerPhone = data.metadata?.phone || data.customer?.phone || '';
-            const customerName = data.metadata?.name || data.authorization?.sender_name || data.customer?.first_name || 'Customer';
-
-            console.log(`Payment confirmed for ref: ${reference}, Pkg: ${targetProfile}, Phone: ${customerPhone}`);
-
-            // Generate Voucher Code
-            const voucherCode = generateVoucherCode();
-            const expiresAt = calculateExpiry(targetProfile);
-
-            // Save to persistent storage
-            store.addTransaction({
-                reference: reference,
-                amount: data.amount / 100,
-                channel: data.channel || 'Paystack',
-                customer_name: customerName,
-                customer_email: data.customer?.email || '',
-                customer_phone: customerPhone,
-                package: pkg,
-                profile: targetProfile,
-                voucher: voucherCode,
-                status: 'success',
-                paid_at: data.paid_at || new Date().toISOString(),
-                expires_at: expiresAt,
-                whatsapp_sent: false
-            });
-
-            store.addVoucher({
-                code: voucherCode,
-                profile: targetProfile,
-                price: data.amount / 100,
-                duration: targetProfile,
-                created_at: new Date().toISOString(),
-                expires_at: expiresAt,
-                source: 'PAYSTACK',
-                status: 'active',
-                customer_phone: customerPhone,
-                reference: reference
-            });
-
-            // 1. Queue for MikroTik router sync (CGNAT bypass with uptime limit!)
-            queueUserForRouter(voucherCode, targetProfile, reference);
-
-            // 2. Save in memory for frontend polling
-            voucherStore.set(reference, {
-                voucher: voucherCode,
-                profile: targetProfile,
-                expires_at: expiresAt,
-                phone: customerPhone
-            });
-
-            // 3. Attempt direct push in background if reachable
-            createMikrotikUser(voucherCode, voucherCode, targetProfile).catch(() => {});
+            const provisioned = provisionVoucherFromPaystackData(event.data);
+            console.log(`Webhook confirmed ref: ${event.data.reference}, Voucher: ${provisioned.voucher}, Phone: ${provisioned.phone}`);
         }
 
         res.sendStatus(200);
@@ -331,31 +433,33 @@ app.get('/api/get-voucher', async (req, res) => {
         return res.status(400).json({ status: 'error', message: 'Missing reference' });
     }
 
-    // 1. Return immediately if already provisioned
+    // 1. Return immediately if already provisioned in memory
     if (voucherStore.has(reference)) {
         const item = voucherStore.get(reference);
-        return res.json({ 
-            status: 'success', 
+        return res.json({
+            status: 'success',
             voucher: item.voucher || item,
             profile: item.profile || 'Hotspot Pass',
+            amount: item.amount || 0,
             expires_at: item.expires_at || null,
             phone: item.phone || ''
         });
     }
 
-    // Check persistent store if webhook already saved it
+    // 2. Check persistent store if webhook already saved it
     const savedTx = store.getTransactions().find(t => t.reference === reference);
     if (savedTx && savedTx.status === 'success' && savedTx.voucher) {
         return res.json({
             status: 'success',
             voucher: savedTx.voucher,
             profile: savedTx.profile,
+            amount: savedTx.amount || 0,
             expires_at: savedTx.expires_at,
-            phone: savedTx.customer_phone
+            phone: savedTx.customer_phone || ''
         });
     }
 
-    // 2. Direct Paystack Verification Fallback
+    // 3. Direct Paystack Verification Fallback
     try {
         if (CONFIG.PAYSTACK_SECRET_KEY) {
             const verifyRes = await axios.get(
@@ -367,65 +471,16 @@ app.get('/api/get-voucher', async (req, res) => {
             );
 
             if (verifyRes.data?.data?.status === 'success') {
-                const data = verifyRes.data.data;
-                const pkg = data.metadata?.package || '1-Hour-3Mbps';
-                const targetProfile = PROFILE_MAP[pkg] || '1-Hour-3Mbps';
-                const customerPhone = data.metadata?.phone || data.customer?.phone || '';
-                const customerName = data.metadata?.name || data.authorization?.sender_name || data.customer?.first_name || 'Customer';
-                const voucherCode = generateVoucherCode();
-                const expiresAt = calculateExpiry(targetProfile);
+                const provisioned = provisionVoucherFromPaystackData(verifyRes.data.data);
+                console.log(`Direct verification verified payment for ${reference}. Code: ${provisioned.voucher}, Phone: ${provisioned.phone}`);
 
-                console.log(`Direct verification verified payment for ${reference}. Code: ${voucherCode}, Phone: ${customerPhone}`);
-
-                // Save to persistent storage
-                store.addTransaction({
-                    reference: reference,
-                    amount: data.amount / 100,
-                    channel: data.channel || 'Paystack',
-                    customer_name: customerName,
-                    customer_email: data.customer?.email || '',
-                    customer_phone: customerPhone,
-                    package: pkg,
-                    profile: targetProfile,
-                    voucher: voucherCode,
+                return res.json({
                     status: 'success',
-                    paid_at: data.paid_at || new Date().toISOString(),
-                    expires_at: expiresAt,
-                    whatsapp_sent: false
-                });
-
-                store.addVoucher({
-                    code: voucherCode,
-                    profile: targetProfile,
-                    price: data.amount / 100,
-                    duration: targetProfile,
-                    created_at: new Date().toISOString(),
-                    expires_at: expiresAt,
-                    source: 'PAYSTACK',
-                    status: 'active',
-                    customer_phone: customerPhone,
-                    reference: reference
-                });
-
-                // 1. Queue for MikroTik router sync
-                queueUserForRouter(voucherCode, targetProfile, reference);
-
-                voucherStore.set(reference, {
-                    voucher: voucherCode,
-                    profile: targetProfile,
-                    expires_at: expiresAt,
-                    phone: customerPhone
-                });
-
-                // 2. Attempt direct push in background
-                createMikrotikUser(voucherCode, voucherCode, targetProfile).catch(() => {});
-
-                return res.json({ 
-                    status: 'success', 
-                    voucher: voucherCode,
-                    profile: targetProfile,
-                    expires_at: expiresAt,
-                    phone: customerPhone
+                    voucher: provisioned.voucher,
+                    profile: provisioned.profile,
+                    amount: provisioned.amount || 0,
+                    expires_at: provisioned.expires_at,
+                    phone: provisioned.phone || ''
                 });
             }
         }
@@ -647,78 +702,24 @@ app.post('/api/admin/verify-payment', requireAdmin, async (req, res) => {
             });
         }
 
-        const pkg = data.metadata?.package || '1-Hour-3Mbps';
-        const targetProfile = PROFILE_MAP[pkg] || '1-Hour-3Mbps';
-        const customerPhone = data.metadata?.phone || data.customer?.phone || '';
-        const customerName = data.metadata?.name || data.authorization?.sender_name || data.customer?.first_name || 'Customer';
-        
-        let voucherCode;
-        let existingTx = store.getTransactions().find(t => t.reference === data.reference);
-        if (existingTx && existingTx.voucher) {
-            voucherCode = existingTx.voucher;
-        } else {
-            voucherCode = generateVoucherCode();
-        }
-
-        const expiresAt = calculateExpiry(targetProfile);
-
-        // Save / Update in persistent storage
-        store.addTransaction({
-            reference: data.reference,
-            amount: data.amount / 100,
-            channel: data.channel || 'Paystack',
-            customer_name: customerName,
-            customer_email: data.customer?.email || '',
-            customer_phone: customerPhone,
-            package: pkg,
-            profile: targetProfile,
-            voucher: voucherCode,
-            status: 'success',
-            paid_at: data.paid_at || new Date().toISOString(),
-            expires_at: expiresAt,
-            whatsapp_sent: false
-        });
-
-        store.addVoucher({
-            code: voucherCode,
-            profile: targetProfile,
-            price: data.amount / 100,
-            duration: targetProfile,
-            created_at: new Date().toISOString(),
-            expires_at: expiresAt,
-            source: 'PAYSTACK',
-            status: 'active',
-            customer_phone: customerPhone,
-            reference: data.reference
-        });
-
-        // Queue for router sync with limit-uptime
-        queueUserForRouter(voucherCode, targetProfile, data.reference);
-        voucherStore.set(data.reference, {
-            voucher: voucherCode,
-            profile: targetProfile,
-            expires_at: expiresAt,
-            phone: customerPhone
-        });
-
-        // Attempt direct push
-        createMikrotikUser(voucherCode, voucherCode, targetProfile).catch(() => {});
+        const provisioned = provisionVoucherFromPaystackData(data, { forceQueue: true });
 
         res.json({
             status: true,
             success: true,
             reference: data.reference,
-            amount: data.amount / 100,
+            amount: provisioned.amount,
             channel: data.channel,
             paid_at: data.paid_at,
-            customer_name: customerName,
+            customer_name: provisioned.customer_name,
             customer_email: data.customer?.email,
-            customer_phone: customerPhone,
-            package: pkg,
-            profile: targetProfile,
-            voucher: voucherCode,
-            expires_at: expiresAt,
-            routerProvisioned: true,
+            customer_phone: provisioned.phone,
+            package: provisioned.package,
+            profile: provisioned.profile,
+            voucher: provisioned.voucher,
+            expires_at: provisioned.expires_at,
+            expired: provisioned.isExpired,
+            routerProvisioned: !provisioned.isExpired,
             routerError: null
         });
 

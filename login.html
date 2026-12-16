@@ -409,8 +409,22 @@ $(endif)
             showAlert("Voucher code invalid, expired, or session ended. Please try again.", "error");
         }
 
-        // Return from hosted Paystack checkout:
+        // Return from server-verified Paystack callback with voucher already provisioned:
+        const voucherParam = urlParams.get('voucher');
         const refParam = urlParams.get('reference') || urlParams.get('ref');
+        if (voucherParam && refParam) {
+            showReceiptCard({
+                voucher: voucherParam,
+                package: urlParams.get('package') || 'Internet Pass',
+                amount: Number(urlParams.get('amount')) || 0,
+                expires_at: urlParams.get('expires_at') || null,
+                phone: urlParams.get('phone') || '',
+                reference: refParam
+            });
+            return;
+        }
+
+        // Return from hosted Paystack checkout (fallback polling):
         if (refParam) {
             document.getElementById('main-view').style.display = 'none';
             document.getElementById('loading-view').style.display = 'block';
@@ -583,7 +597,7 @@ $(endif)
                     showReceiptCard({
                         voucher: data.voucher,
                         package: data.profile || pkgKey,
-                        amount: amount,
+                        amount: data.amount || amount,
                         expires_at: data.expires_at,
                         phone: phone || data.phone || '',
                         reference: reference

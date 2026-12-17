@@ -581,7 +581,7 @@
                         <p class="text-secondary small mb-3">Use these exact settings on <strong>every Access Point</strong> so phones keep the same MAC address and roam automatically without re-entering vouchers.</p>
                         <div class="list-group list-group-flush small mb-3">
                             <div class="list-group-item px-0">
-                                <strong>1. Ubiquiti UniFi U7 Pro (e.g. MAC <code>8C:30:66:6A:C2:E8</code>):</strong><br>
+                                <strong>1. Ubiquiti UniFi U7 Pro:</strong><br>
                                 • Wi-Fi Name (SSID): <code>NovaLink WiFi</code> (<strong>2.4 GHz + 5 GHz only</strong> — keep <strong>6 GHz OFF</strong> on the Open guest SSID).<br>
                                 • Security: <strong>Open</strong> (no Wi-Fi password) and UniFi <strong>Hotspot / Guest Portal = OFF</strong>.<br>
                                 • Roaming: Enable <strong>Fast Roaming (802.11r) / BSS Transition</strong>; keep Client Isolation off (or allow gateway <code>192.168.88.1</code>).<br>
@@ -594,11 +594,12 @@
                             </div>
                             <div class="list-group-item px-0">
                                 <strong>3. Reserved AP Management IPs (Outside Hotspot Pool):</strong><br>
-                                • Reserve <code>192.168.88.2 – 192.168.88.20</code> for APs (U7 Pro = <code>192.168.88.2</code>); Hotspot DHCP pool = <code>192.168.88.21–192.168.88.254</code>.
+                                • Reserve <code>192.168.88.2 – 192.168.88.20</code> for APs (Hotspot DHCP pool = <code>192.168.88.21–192.168.88.254</code>).<br>
+                                • After plugging in an AP, open WinBox → <strong>IP → DHCP Server → Leases</strong> → right-click the AP → <strong>Make Static</strong> (set <code>.2</code>, <code>.3</code>, etc.).
                             </div>
                         </div>
                         <button class="btn btn-outline-primary btn-sm fw-bold" onclick="copyRb5009PoolScript()">
-                            <i class="fa-regular fa-copy me-1"></i> Copy RB5009 Pool &amp; U7 Pro Static Lease Commands
+                            <i class="fa-regular fa-copy me-1"></i> Copy RB5009 Pool &amp; Roaming Commands
                         </button>
                     </div>
                 </div>
@@ -1420,14 +1421,12 @@
             const script = [
                 '# 1. Reserve 192.168.88.2 - 192.168.88.20 for Access Points (phones start at .21)',
                 '/ip pool set [find where name="hotspot-pool"] ranges=192.168.88.21-192.168.88.254',
-                '# 2. Assign static IP 192.168.88.2 to Ubiquiti U7 Pro (MAC 8C:30:66:6A:C2:E8)',
-                ':do { /ip dhcp-server lease add mac-address=8C:30:66:6A:C2:E8 address=192.168.88.2 comment="UniFi U7 Pro AP-1" } on-error={}',
-                '# 3. Allow rapid MAC handoff across APs on the same SSID',
+                '# 2. Allow rapid MAC handoff across APs on the same SSID',
                 '/ip hotspot set [find] addresses-per-mac=2',
                 '/ip hotspot profile set [find] login-by=cookie,http-chap,http-pap http-cookie-lifetime=30d'
             ].join('\n');
             navigator.clipboard.writeText(script);
-            alert('RB5009 AP reservation & roaming commands copied! Paste into WinBox -> Terminal.');
+            alert('RB5009 pool & roaming commands copied! Paste into WinBox -> Terminal.');
         }
 
         function renderMultiAreaScript() {

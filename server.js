@@ -66,6 +66,7 @@ const PROFILE_MAP = {
     '7-Days-5Mbps': '7-Days-5Mbps',
     '1-Month': '1-Month-5Mbps',
     '1-Month-5Mbps': '1-Month-5Mbps',
+    'Free-Test-Pass': 'Free-Test-Pass',
     'default': 'default'
 };
 
@@ -79,7 +80,8 @@ const LIMIT_UPTIME_MAP = {
     '7-Days': '7d',
     '7-Days-5Mbps': '7d',
     '1-Month': '30d',
-    '1-Month-5Mbps': '30d'
+    '1-Month-5Mbps': '30d',
+    'Free-Test-Pass': '1h'
 };
 
 function getRouterQueue(routerId = 'main') {
@@ -290,10 +292,90 @@ async function createMikrotikUser(username, password, profile) {
 }
 
 // -------------------------------------------------------------------
-// PUBLIC PLANS API
+// PUBLIC PLANS & FREE TESTING PASS API
 // -------------------------------------------------------------------
+function syncFreePlanToRouters() {
+    queueCommandForAllRouters(
+        `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={}; :do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="flash/hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={};`
+    );
+}
+
 app.get('/api/plans', (req, res) => {
-    res.json({ status: true, plans: store.getPlans() });
+    res.json({
+        status: true,
+        freePlanEnabled: store.isFreePlanEnabled(),
+        plans: store.getPlans()
+    });
+});
+
+app.get('/free-plan.js', (req, res) => {
+    res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    const freePlan = store.getPlanById('Free-Test-Pass');
+    const enabled = store.isFreePlanEnabled();
+    const name = (freePlan && freePlan.name) ? freePlan.name : 'Free Testing Pass';
+    const duration = (freePlan && freePlan.duration) ? freePlan.duration : '1 Hour';
+    const speed = (freePlan && freePlan.speed) ? freePlan.speed : '3 Mbps';
+    res.send(
+        `window.NOVALINK_FREE_PLAN = ${JSON.stringify({ enabled, id: 'Free-Test-Pass', name, duration, speed })};`
+    );
+});
+
+app.all('/api/activate-free-pass', async (req, res) => {
+    const returnUrl = req.body?.callback_url || req.query?.callback_url || 'http://192.168.88.1/login';
+    const phone = req.body?.phone || req.query?.phone || '';
+
+    if (!store.isFreePlanEnabled()) {
+        return res.redirect(`${returnUrl}?error=free_plan_disabled`);
+    }
+
+    try {
+        const freePlan = store.getPlanById('Free-Test-Pass') || {
+            id: 'Free-Test-Pass',
+            name: 'Free Testing Pass',
+            profile: 'Free-Test-Pass',
+            duration: '1 Hour',
+            durationHours: 1
+        };
+        const targetProfile = freePlan.profile || 'Free-Test-Pass';
+        const voucherCode = generateVoucherCode();
+        const reference = `NV_FREE_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+        const expiresAt = calculateExpiry(targetProfile);
+
+        store.addVoucher({
+            code: voucherCode,
+            profile: targetProfile,
+            price: 0,
+            duration: freePlan.duration || '1 Hour',
+            created_at: new Date().toISOString(),
+            expires_at: expiresAt,
+            source: 'FREE_TEST',
+            status: 'active',
+            customer_phone: phone,
+            reference: reference
+        });
+
+        queueUserForRouter(voucherCode, targetProfile, reference);
+        createMikrotikUser(voucherCode, voucherCode, targetProfile).catch(() => {});
+
+        const waitStart = Date.now();
+        while (isUserPendingOnRouter(voucherCode) && Date.now() - waitStart < 5500) {
+            await new Promise(r => setTimeout(r, 500));
+        }
+
+        const qs = new URLSearchParams({
+            reference: reference,
+            voucher: voucherCode,
+            package: freePlan.name || 'Free Testing Pass',
+            amount: '0',
+            expires_at: expiresAt,
+            phone: phone
+        });
+        return res.redirect(`${returnUrl}?${qs.toString()}`);
+    } catch (error) {
+        console.error('Free Pass Activation Error:', error.message);
+        return res.redirect(`${returnUrl}?error=free_plan_error`);
+    }
 });
 
 // -------------------------------------------------------------------
@@ -640,17 +722,32 @@ app.get('/api/admin/plans', requireAdmin, (req, res) => {
 
 app.post('/api/admin/plans', requireAdmin, (req, res) => {
     const plan = req.body.plan;
-    if (!plan || !plan.id || !plan.price) {
+    if (!plan || !plan.id || plan.price === undefined || plan.price === null) {
         return res.status(400).json({ status: false, error: 'Invalid plan data' });
     }
     store.savePlan(plan);
+    syncFreePlanToRouters();
     res.json({ status: true, success: true, plan });
+});
+
+app.post('/api/admin/toggle-plan', requireAdmin, (req, res) => {
+    const { id, active } = req.body;
+    if (!id || typeof active !== 'boolean') {
+        return res.status(400).json({ status: false, error: 'Missing plan id or active boolean' });
+    }
+    const updated = store.setPlanActive(id, active);
+    if (!updated) {
+        return res.status(404).json({ status: false, error: 'Plan not found' });
+    }
+    syncFreePlanToRouters();
+    res.json({ status: true, success: true, plan: updated, freePlanEnabled: store.isFreePlanEnabled() });
 });
 
 app.post('/api/admin/delete-plan', requireAdmin, (req, res) => {
     const { id } = req.body;
     if (!id) return res.status(400).json({ status: false, error: 'Missing plan ID' });
     store.deletePlan(id);
+    syncFreePlanToRouters();
     res.json({ status: true, success: true });
 });
 
@@ -831,8 +928,11 @@ app.get('/api/router-sync.rsc', (req, res) => {
         script += `:do { /ip hotspot user profile set [find where name="24-Hours-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1d } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="7-Days-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1w } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="1-Month-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile add name="Free-Test-Pass" address-pool=hotspot-pool session-timeout=1h idle-timeout=none rate-limit="3M/3M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=1h } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="flash/hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
+        script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={}\r\n`;
+        script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="flash/hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={}\r\n`;
     }
 
     // 1. Execute any pending disconnects, revocations, or admin commands

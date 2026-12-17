@@ -296,6 +296,17 @@
             </div>
         </div>
 
+        <!-- FREE TESTING PASS (Only shown when enabled by Admin) -->
+        <div id="free-plan-box" class="plan-card" onclick="selectFreePlan()" style="display: none; margin-bottom: 14px; border-color: #22c55e; background: linear-gradient(135deg, rgba(34, 197, 94, 0.14), rgba(56, 189, 248, 0.08));">
+            <div style="display: flex; justify-content: space-between; align-items: center;">
+                <div style="text-align: left;">
+                    <div class="plan-name" id="free-plan-title" style="color: #4ade80;">🎁 Free Testing Pass</div>
+                    <div class="plan-speed" id="free-plan-meta">⚡ 1 Hour • 3 Mbps • No Payment Required</div>
+                </div>
+                <div class="plan-price" style="font-size: 16px; color: #22c55e;">FREE</div>
+            </div>
+        </div>
+
         <div class="divider"><span>Or Enter Voucher</span></div>
 
         <form name="login" action="$(link-login)" method="post" $(if chap-id)onSubmit="return doLogin()"$(endif)>
@@ -320,6 +331,13 @@
             <input type="hidden" name="mac" value="$(mac)">
             <input type="hidden" name="callback_url" value="http://192.168.88.1/login">
         </form>
+
+        <!-- NATIVE FREE PASS FORM -->
+        <form id="free-pass-form" method="POST" action="https://novalink-backend-uyja.onrender.com/api/activate-free-pass">
+            <input type="hidden" name="phone" id="free-form-phone">
+            <input type="hidden" name="mac" value="$(mac)">
+            <input type="hidden" name="callback_url" value="http://192.168.88.1/login">
+        </form>
     </div>
 
     <!-- 2. LOADING VIEW -->
@@ -332,7 +350,7 @@
     <!-- 3. SUCCESS RECEIPT CARD VIEW -->
     <div id="receipt-view">
         <div class="receipt-badge">✓</div>
-        <h4 style="font-weight: 800; color: #f0f6fc; margin: 0 0 6px;">Payment Confirmed!</h4>
+        <h4 id="receipt-title" style="font-weight: 800; color: #f0f6fc; margin: 0 0 6px;">Payment Confirmed!</h4>
         <p style="font-size: 13px; color: #8b949e; margin: 0 0 14px;">Your NovaLink internet voucher is ready:</p>
 
         <div class="voucher-box">
@@ -388,6 +406,7 @@ $(if chap-id)
 </script>
 $(endif)
 
+<script type="text/javascript" src="/free-plan.js"></script>
 <script>
     const RENDER_BACKEND_URL = "https://novalink-backend-uyja.onrender.com";
     const LIVE_PAYSTACK_KEY = "pk_live_ab9b1227fa13a8ea813843f6975ba59426220265";
@@ -396,8 +415,36 @@ $(endif)
     let secondsRemaining = 10;
     let paystackScriptLoaded = false;
 
+    function applyFreePlanUI(cfg) {
+        const box = document.getElementById('free-plan-box');
+        if (!box) return;
+        if (cfg && cfg.enabled) {
+            if (cfg.name) document.getElementById('free-plan-title').innerText = '🎁 ' + cfg.name;
+            if (cfg.duration || cfg.speed) {
+                document.getElementById('free-plan-meta').innerText = `⚡ ${cfg.duration || '1 Hour'} • ${cfg.speed || '3 Mbps'} • No Payment Required`;
+            }
+            box.style.display = 'block';
+        } else {
+            box.style.display = 'none';
+        }
+    }
+
     window.onload = function() {
         const urlParams = new URLSearchParams(window.location.search);
+
+        // Apply locally-synced free plan flag immediately (zero CORS/fetch delay)
+        if (window.NOVALINK_FREE_PLAN) {
+            applyFreePlanUI(window.NOVALINK_FREE_PLAN);
+        }
+        // Non-blocking remote check for instant sync if flag just changed
+        try {
+            fetch(`${RENDER_BACKEND_URL}/api/plans`).then(r => r.json()).then(d => {
+                if (d && d.status && Array.isArray(d.plans)) {
+                    const free = d.plans.find(p => p.id === 'Free-Test-Pass' || p.isFree);
+                    applyFreePlanUI(free ? { enabled: true, name: free.name, duration: free.duration, speed: free.speed } : { enabled: false });
+                }
+            }).catch(() => {});
+        } catch (e) {}
         
         // Router & payment error handling
         const error = urlParams.get('error');
@@ -405,6 +452,10 @@ $(endif)
             showAlert("Please select a valid internet plan and try again.", "error");
         } else if (error === 'gateway_failed' || error === 'gateway_init_error') {
             showAlert("Could not initialize Paystack checkout. Please try tapping the plan again.", "error");
+        } else if (error === 'free_plan_disabled') {
+            showAlert("Free Testing Pass is currently disabled by Admin. Please choose a paid plan.", "error");
+        } else if (error === 'free_plan_error') {
+            showAlert("Could not activate Free Testing Pass. Please try again.", "error");
         } else if (error) {
             showAlert("Voucher code invalid, expired, or session ended. Please try again.", "error");
         }
@@ -558,6 +609,18 @@ $(endif)
         document.getElementById('payment-redirect-form').submit();
     }
 
+    function selectFreePlan() {
+        const phoneInput = document.getElementById('customer-phone');
+        const phone = phoneInput ? phoneInput.value.trim() : '';
+
+        document.getElementById('main-view').style.display = 'none';
+        document.getElementById('loading-view').style.display = 'block';
+        document.getElementById('loading-text').innerText = "Activating Free Testing Pass...";
+
+        document.getElementById('free-form-phone').value = phone;
+        document.getElementById('free-pass-form').submit();
+    }
+
     function initPaystack(pkgKey, amount, phone, pkgName) {
         showAlert("", "clear");
         document.getElementById('main-view').style.display = 'none';
@@ -631,9 +694,11 @@ $(endif)
         document.getElementById('main-view').style.display = 'none';
         document.getElementById('receipt-view').style.display = 'block';
 
+        const isFree = Number(data.amount) === 0;
+        document.getElementById('receipt-title').innerText = isFree ? 'Free Access Ready!' : 'Payment Confirmed!';
         document.getElementById('receipt-voucher-code').innerText = data.voucher;
         document.getElementById('receipt-package').innerText = data.package;
-        document.getElementById('receipt-amount').innerText = `₦${Number(data.amount).toLocaleString()}`;
+        document.getElementById('receipt-amount').innerText = isFree ? 'FREE (₦0)' : `₦${Number(data.amount).toLocaleString()}`;
         document.getElementById('receipt-ref').innerText = data.reference;
 
         const expiryDate = data.expires_at ? new Date(data.expires_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Based on usage';

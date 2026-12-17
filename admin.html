@@ -340,6 +340,20 @@
                 </div>
             </div>
 
+            <!-- FREE TESTING / PROMO PASS QUICK TOGGLE -->
+            <div class="card-custom p-3 mb-4 d-flex flex-wrap justify-content-between align-items-center gap-3" id="freePlanBanner" style="border-left: 4px solid #6c757d;">
+                <div>
+                    <div class="d-flex align-items-center gap-2">
+                        <h6 class="fw-bold mb-0"><i class="fa-solid fa-gift text-success me-1"></i> Free Testing / Open Access Pass</h6>
+                        <span class="badge bg-secondary" id="freePlanStatusBadge">Checking...</span>
+                    </div>
+                    <small class="text-secondary">When enabled, you &amp; customers can connect free (₦0) for testing without Paystack.</small>
+                </div>
+                <button class="btn btn-sm btn-outline-success fw-bold" id="freePlanToggleBtn" onclick="toggleFreePassQuick()">
+                    <i class="fa-solid fa-power-off me-1"></i> Loading...
+                </button>
+            </div>
+
             <!-- RECENT TRANSACTIONS PREVIEW -->
             <div class="card-custom p-4">
                 <div class="d-flex justify-content-between align-items-center mb-3">
@@ -1007,34 +1021,89 @@
                     allPlans = data.plans;
                     renderPlansCards(allPlans);
                     populatePlanSelects(allPlans);
+                    updateFreePlanBanner(allPlans);
                 }
             } catch (e) {
                 console.error(e);
             }
         }
 
+        function updateFreePlanBanner(plans) {
+            const free = plans.find(p => p.id === 'Free-Test-Pass' || p.isFree);
+            const badge = document.getElementById('freePlanStatusBadge');
+            const btn = document.getElementById('freePlanToggleBtn');
+            const banner = document.getElementById('freePlanBanner');
+            if (!badge || !btn || !banner) return;
+
+            const enabled = Boolean(free && free.active === true);
+            if (enabled) {
+                badge.className = 'badge bg-success';
+                badge.innerText = 'ENABLED (FREE LIVE)';
+                btn.className = 'btn btn-sm btn-danger fw-bold';
+                btn.innerHTML = '<i class="fa-solid fa-ban me-1"></i> Disable Free Access';
+                banner.style.borderLeft = '4px solid #198754';
+            } else {
+                badge.className = 'badge bg-secondary';
+                badge.innerText = 'DISABLED';
+                btn.className = 'btn btn-sm btn-success fw-bold';
+                btn.innerHTML = '<i class="fa-solid fa-check me-1"></i> Enable Free Access';
+                banner.style.borderLeft = '4px solid #6c757d';
+            }
+        }
+
+        async function toggleFreePassQuick() {
+            const free = allPlans.find(p => p.id === 'Free-Test-Pass' || p.isFree);
+            const currentlyEnabled = Boolean(free && free.active === true);
+            await togglePlanActive('Free-Test-Pass', !currentlyEnabled);
+        }
+
+        async function togglePlanActive(id, newActive) {
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/toggle-plan`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pin: adminPin, id: id, active: Boolean(newActive) })
+                });
+                const data = await res.json();
+                if (data.status) {
+                    await loadPlans();
+                } else {
+                    alert('Failed to update plan status: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) {
+                alert(e.message);
+            }
+        }
+
         function renderPlansCards(plans) {
             const container = document.getElementById('plansContainer');
-            container.innerHTML = plans.map(p => `
+            container.innerHTML = plans.map(p => {
+                const isActive = p.active !== false;
+                const isFree = p.price === 0 || p.isFree;
+                return `
                 <div class="col-md-6 col-xl-3">
-                    <div class="card-custom p-4 h-100 position-relative">
+                    <div class="card-custom p-4 h-100 position-relative d-flex flex-column ${isFree ? 'border-success' : ''}" style="${!isActive ? 'opacity: 0.72;' : ''}">
                         <div class="d-flex justify-content-between align-items-start mb-2">
                             <h5 class="fw-bold mb-0">${escapeHtml(p.name)}</h5>
-                            <span class="badge bg-primary-subtle text-primary border border-primary-subtle">₦${p.price.toLocaleString()}</span>
+                            <span class="badge ${isFree ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-primary-subtle text-primary border border-primary-subtle'}">${isFree ? 'FREE' : '₦' + Number(p.price).toLocaleString()}</span>
+                        </div>
+                        <div class="mb-2">
+                            <span class="badge ${isActive ? 'bg-success' : 'bg-secondary'}">${isActive ? 'Enabled' : 'Disabled'}</span>
                         </div>
                         <p class="text-secondary small mb-3">Duration: <strong>${escapeHtml(p.duration || p.durationHours + 'h')}</strong></p>
                         <div class="small mb-3">
                             <div><i class="fa-solid fa-gauge text-muted me-2"></i> Speed: <strong>${escapeHtml(p.speed || 'Unlimited')}</strong></div>
                             <div><i class="fa-solid fa-network-wired text-muted me-2"></i> Profile: <code>${escapeHtml(p.profile)}</code></div>
                         </div>
-                        <div class="mt-auto pt-2 border-top d-flex justify-content-between">
-                            <button class="btn btn-outline-danger btn-sm" onclick="deletePlan('${p.id}')">
-                                <i class="fa-solid fa-trash me-1"></i> Remove
+                        <div class="mt-auto pt-2 border-top d-flex justify-content-between gap-2">
+                            <button class="btn ${isActive ? 'btn-outline-warning' : 'btn-success'} btn-sm fw-bold" onclick="togglePlanActive('${p.id}', ${!isActive})">
+                                <i class="fa-solid ${isActive ? 'fa-pause' : 'fa-play'} me-1"></i> ${isActive ? 'Disable' : 'Enable'}
                             </button>
+                            ${p.id !== 'Free-Test-Pass' ? `<button class="btn btn-outline-danger btn-sm" onclick="deletePlan('${p.id}')"><i class="fa-solid fa-trash"></i></button>` : ''}
                         </div>
                     </div>
                 </div>
-            `).join('');
+            `}).join('');
         }
 
         function populatePlanSelects(plans) {

@@ -85,6 +85,17 @@
       "durationHours": 720,
       "speed": "5 Mbps",
       "active": true
+    },
+    {
+      "id": "Free-Test-Pass",
+      "name": "Free Testing Pass",
+      "profile": "Free-Test-Pass",
+      "price": 0,
+      "duration": "1 Hour",
+      "durationHours": 1,
+      "speed": "3 Mbps",
+      "isFree": true,
+      "active": false
     }
   ],
   "settings": {

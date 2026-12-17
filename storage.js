@@ -44,6 +44,17 @@ const DEFAULT_PLANS = [
         durationHours: 720,
         speed: '5 Mbps',
         active: true
+    },
+    {
+        id: 'Free-Test-Pass',
+        name: 'Free Testing Pass',
+        profile: 'Free-Test-Pass',
+        price: 0,
+        duration: '1 Hour',
+        durationHours: 1,
+        speed: '3 Mbps',
+        isFree: true,
+        active: false
     }
 ];
 
@@ -75,6 +86,20 @@ class Store {
                     ...parsed,
                     plans: parsed.plans && parsed.plans.length ? parsed.plans : DEFAULT_PLANS
                 };
+                if (!this.data.plans.some(p => p.id === 'Free-Test-Pass')) {
+                    this.data.plans.push({
+                        id: 'Free-Test-Pass',
+                        name: 'Free Testing Pass',
+                        profile: 'Free-Test-Pass',
+                        price: 0,
+                        duration: '1 Hour',
+                        durationHours: 1,
+                        speed: '3 Mbps',
+                        isFree: true,
+                        active: false
+                    });
+                    this.save();
+                }
             } else {
                 this.save();
             }
@@ -115,6 +140,19 @@ class Store {
         }
         this.save();
         return planData;
+    }
+
+    setPlanActive(planId, active) {
+        const plan = this.data.plans.find(p => p.id === planId || p.profile === planId);
+        if (!plan) return null;
+        plan.active = Boolean(active);
+        this.save();
+        return plan;
+    }
+
+    isFreePlanEnabled() {
+        const freePlan = this.data.plans.find(p => p.id === 'Free-Test-Pass' || p.isFree);
+        return Boolean(freePlan && freePlan.active === true);
     }
 
     deletePlan(planId) {

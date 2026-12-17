@@ -52,7 +52,7 @@ const DEFAULT_PLANS = [
         price: 0,
         duration: 'Unlimited (Until Disabled)',
         durationHours: 0,
-        speed: '3 Mbps',
+        speed: '50 Mbps',
         isFree: true,
         active: false
     }
@@ -95,14 +95,15 @@ class Store {
                         price: 0,
                         duration: 'Unlimited (Until Disabled)',
                         durationHours: 0,
-                        speed: '3 Mbps',
+                        speed: '50 Mbps',
                         isFree: true,
                         active: false
                     });
                     this.save();
-                } else if (existingFree.durationHours !== 0) {
+                } else if (existingFree.durationHours !== 0 || existingFree.speed === '3 Mbps') {
                     existingFree.duration = 'Unlimited (Until Disabled)';
                     existingFree.durationHours = 0;
+                    if (existingFree.speed === '3 Mbps') existingFree.speed = '50 Mbps';
                     this.save();
                 }
                 const oneHourPlan = this.data.plans.find(p => p.id === '1-Hour-3Mbps');

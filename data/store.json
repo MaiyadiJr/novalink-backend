@@ -93,7 +93,7 @@
       "price": 0,
       "duration": "Unlimited (Until Disabled)",
       "durationHours": 0,
-      "speed": "3 Mbps",
+      "speed": "50 Mbps",
       "isFree": true,
       "active": false
     }

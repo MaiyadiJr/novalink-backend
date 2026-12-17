@@ -301,7 +301,7 @@
             <div style="display: flex; justify-content: space-between; align-items: center;">
                 <div style="text-align: left;">
                     <div class="plan-name" id="free-plan-title" style="color: #4ade80;">🎁 Free Testing Pass</div>
-                    <div class="plan-speed" id="free-plan-meta">⚡ Unlimited (Until Disabled) • 3 Mbps • No Payment Required</div>
+                    <div class="plan-speed" id="free-plan-meta">⚡ Unlimited (Until Disabled) • 50 Mbps • No Payment Required</div>
                 </div>
                 <div class="plan-price" style="font-size: 16px; color: #22c55e;">FREE</div>
             </div>
@@ -421,7 +421,7 @@ $(endif)
         if (cfg && cfg.enabled) {
             if (cfg.name) document.getElementById('free-plan-title').innerText = '🎁 ' + cfg.name;
             if (cfg.duration || cfg.speed) {
-                document.getElementById('free-plan-meta').innerText = `⚡ ${cfg.duration || '1 Hour'} • ${cfg.speed || '3 Mbps'} • No Payment Required`;
+                document.getElementById('free-plan-meta').innerText = `⚡ ${cfg.duration || 'Unlimited (Until Disabled)'} • ${cfg.speed || '50 Mbps'} • No Payment Required`;
             }
             box.style.display = 'block';
         } else {
@@ -429,19 +429,45 @@ $(endif)
         }
     }
 
+    function escapeHtmlPortal(str) {
+        return String(str || '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function applyDynamicPlans(plans) {
+        if (!Array.isArray(plans) || plans.length === 0) return;
+        const paidPlans = plans.filter(p => p.active !== false && !p.isFree && Number(p.price) > 0);
+        const container = document.getElementById('portal-plans-container');
+        if (container && paidPlans.length > 0) {
+            container.innerHTML = paidPlans.map(p => {
+                const profile = escapeHtmlPortal(p.profile || p.id);
+                const name = escapeHtmlPortal(p.name);
+                const price = Number(p.price) || 0;
+                const speed = escapeHtmlPortal(p.speed || 'Standard');
+                return `<div class="plan-card" data-profile="${profile}" data-price="${price}" data-name="${name}" onclick="selectPlan(this.dataset.profile, Number(this.dataset.price), this.dataset.name)">
+                    <div class="plan-name">${name}</div>
+                    <div class="plan-price">₦${price.toLocaleString()}</div>
+                    <div class="plan-speed">⚡ ${speed} Speed</div>
+                </div>`;
+            }).join('');
+        }
+        const free = plans.find(p => (p.id === 'Free-Test-Pass' || p.isFree) && p.active === true);
+        applyFreePlanUI(free ? { enabled: true, name: free.name, duration: free.duration, speed: free.speed } : { enabled: false });
+    }
+
     window.onload = function() {
         const urlParams = new URLSearchParams(window.location.search);
 
-        // Apply locally-synced free plan flag immediately (zero CORS/fetch delay)
-        if (window.NOVALINK_FREE_PLAN) {
+        // Apply locally-synced plans & free plan flag immediately (zero CORS/fetch delay)
+        if (window.NOVALINK_PLANS) {
+            applyDynamicPlans(window.NOVALINK_PLANS);
+        } else if (window.NOVALINK_FREE_PLAN) {
             applyFreePlanUI(window.NOVALINK_FREE_PLAN);
         }
-        // Non-blocking remote check for instant sync if flag just changed
+        // Non-blocking remote check for instant sync if Admin just changed speed/price/flag
         try {
             fetch(`${RENDER_BACKEND_URL}/api/plans`).then(r => r.json()).then(d => {
                 if (d && d.status && Array.isArray(d.plans)) {
-                    const free = d.plans.find(p => p.id === 'Free-Test-Pass' || p.isFree);
-                    applyFreePlanUI(free ? { enabled: true, name: free.name, duration: free.duration, speed: free.speed } : { enabled: false });
+                    applyDynamicPlans(d.plans);
                 }
             }).catch(() => {});
         } catch (e) {}

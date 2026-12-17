@@ -85,9 +85,21 @@ const LIMIT_UPTIME_MAP = {
 };
 
 function resolveLimitUptime(profile) {
-    return Object.prototype.hasOwnProperty.call(LIMIT_UPTIME_MAP, profile)
-        ? LIMIT_UPTIME_MAP[profile]
-        : '1h';
+    const plan = store.getPlanById(profile);
+    if (plan && (plan.isFree || profile === 'Free-Test-Pass')) return null;
+    if (Object.prototype.hasOwnProperty.call(LIMIT_UPTIME_MAP, profile)) {
+        const defaultLimit = LIMIT_UPTIME_MAP[profile];
+        if (!plan || !plan.durationHours) return defaultLimit;
+        const hrs = Math.round(Number(plan.durationHours));
+        const expectedDefaultHours = { '1h': 1, '1d': 24, '7d': 168, '30d': 720 }[defaultLimit];
+        if (expectedDefaultHours && hrs === expectedDefaultHours) return defaultLimit;
+        if (hrs > 0) return `${hrs}h`;
+        return defaultLimit;
+    }
+    if (plan && Number(plan.durationHours) > 0) {
+        return `${Math.round(Number(plan.durationHours))}h`;
+    }
+    return '1h';
 }
 
 function getRouterQueue(routerId = 'main') {
@@ -180,7 +192,8 @@ function calculateExpiry(pkgProfile, baseTimeMs = Date.now()) {
 function provisionVoucherFromPaystackData(data, { forceQueue = false } = {}) {
     const reference = data.reference;
     const pkg = data.metadata?.package || '1-Hour-3Mbps';
-    const targetProfile = PROFILE_MAP[pkg] || '1-Hour-3Mbps';
+    const matchedPlan = store.getPlanById(pkg);
+    const targetProfile = PROFILE_MAP[pkg] || (matchedPlan && matchedPlan.profile) || pkg || '1-Hour-3Mbps';
     const customerPhone = data.metadata?.phone || data.customer?.phone || '';
     const customerName = data.metadata?.name || data.authorization?.sender_name || data.customer?.first_name || 'Customer';
     const amountPaid = (Number(data.amount) || 0) / 100;
@@ -303,6 +316,37 @@ async function createMikrotikUser(username, password, profile) {
 // -------------------------------------------------------------------
 // PUBLIC PLANS & FREE TESTING PASS API
 // -------------------------------------------------------------------
+function parseRateLimitFromSpeed(speedStr) {
+    if (!speedStr) return null;
+    const s = String(speedStr).trim().toLowerCase();
+    if (s === 'unlimited' || s === '0') return '';
+    // Match explicit asymmetric syntax e.g. "10M/20M" or "512k/2M"
+    const pair = s.match(/^(\d+(?:\.\d+)?)\s*([mk])?\s*\/\s*(\d+(?:\.\d+)?)\s*([mk])?$/i);
+    if (pair) {
+        const u1 = (pair[2] || 'm').toUpperCase();
+        const u2 = (pair[4] || 'm').toUpperCase();
+        return `${Math.round(Number(pair[1]))}${u1}/${Math.round(Number(pair[3]))}${u2}`;
+    }
+    // Match e.g. "20 Mbps", "50"
+    const m = s.match(/(\d+(?:\.\d+)?)/);
+    if (!m) return null;
+    const num = Math.round(Number(m[1]));
+    if (!Number.isFinite(num) || num <= 0) return '';
+    return `${num}M/${num}M`;
+}
+
+function syncPlanSpeedToRouters(profile, speedStr) {
+    const rateLimit = parseRateLimitFromSpeed(speedStr);
+    if (rateLimit === null) return;
+    const safeProfile = String(profile || '').replace(/"/g, '');
+    if (!safeProfile) return;
+    const rateAttr = rateLimit ? `rate-limit="${rateLimit}"` : `!rate-limit`;
+    // Create profile if missing, update rate-limit, and refresh active sessions on that profile so MAC-cookie users get new speed immediately
+    queueCommandForAllRouters(
+        `:do { /ip hotspot user profile add name="${safeProfile}" address-pool=hotspot-pool idle-timeout=none shared-users=1 add-mac-cookie=yes mac-cookie-timeout=1d } on-error={}; :do { /ip hotspot user profile set [find where name="${safeProfile}"] ${rateAttr} } on-error={}; :do { :foreach u in=[/ip hotspot user find where profile="${safeProfile}"] do={ :local un [/ip hotspot user get $u name]; :do { /ip hotspot active remove [find where user=$un] } on-error={}; } } on-error={};`
+    );
+}
+
 function syncFreePlanToRouters() {
     queueCommandForAllRouters(
         `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={}; :do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="flash/hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={};`
@@ -324,9 +368,10 @@ app.get('/free-plan.js', (req, res) => {
     const enabled = store.isFreePlanEnabled();
     const name = (freePlan && freePlan.name) ? freePlan.name : 'Free Testing Pass';
     const duration = (freePlan && freePlan.duration) ? freePlan.duration : 'Unlimited (Until Disabled)';
-    const speed = (freePlan && freePlan.speed) ? freePlan.speed : '3 Mbps';
+    const speed = (freePlan && freePlan.speed) ? freePlan.speed : '50 Mbps';
+    const activePlans = store.getPlans();
     res.send(
-        `window.NOVALINK_FREE_PLAN = ${JSON.stringify({ enabled, id: 'Free-Test-Pass', name, duration, speed })};`
+        `window.NOVALINK_FREE_PLAN = ${JSON.stringify({ enabled, id: 'Free-Test-Pass', name, duration, speed })};\nwindow.NOVALINK_PLANS = ${JSON.stringify(activePlans)};`
     );
 });
 
@@ -734,9 +779,15 @@ app.post('/api/admin/plans', requireAdmin, (req, res) => {
     if (!plan || !plan.id || plan.price === undefined || plan.price === null) {
         return res.status(400).json({ status: false, error: 'Invalid plan data' });
     }
-    store.savePlan(plan);
+    if (plan.speed && /^\d+(\.\d+)?$/.test(String(plan.speed).trim())) {
+        plan.speed = `${String(plan.speed).trim()} Mbps`;
+    }
+    const existing = store.getPlanById(plan.id);
+    const merged = existing ? { ...existing, ...plan } : plan;
+    store.savePlan(merged);
+    syncPlanSpeedToRouters(merged.profile || merged.id, merged.speed);
     syncFreePlanToRouters();
-    res.json({ status: true, success: true, plan });
+    res.json({ status: true, success: true, plan: merged });
 });
 
 app.post('/api/admin/toggle-plan', requireAdmin, (req, res) => {
@@ -949,8 +1000,15 @@ app.get('/api/router-sync.rsc', (req, res) => {
         script += `:do { /ip hotspot user profile set [find where name="24-Hours-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1d } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="7-Days-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1w } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="1-Month-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
-        script += `:do { /ip hotspot user profile add name="Free-Test-Pass" address-pool=hotspot-pool idle-timeout=none rate-limit="3M/3M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
-        script += `:do { /ip hotspot user profile set [find where name="Free-Test-Pass"] idle-timeout=none rate-limit="3M/3M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile add name="Free-Test-Pass" address-pool=hotspot-pool idle-timeout=none rate-limit="50M/50M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="Free-Test-Pass"] idle-timeout=none rate-limit="50M/50M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
+        store.getAllPlans().forEach(p => {
+            const rl = parseRateLimitFromSpeed(p.speed);
+            if (rl !== null && p.profile) {
+                const attr = rl ? `rate-limit="${rl}"` : `!rate-limit`;
+                script += `:do { /ip hotspot user profile set [find where name="${p.profile}"] ${attr} } on-error={}\r\n`;
+            }
+        });
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="flash/hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={}\r\n`;

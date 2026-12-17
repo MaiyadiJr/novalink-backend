@@ -552,7 +552,7 @@
         </section>
     </main>
 
-    <!-- ADD PLAN MODAL -->
+    <!-- ADD / EDIT PLAN MODAL -->
     <div class="modal fade" id="planModal" tabindex="-1">
         <div class="modal-dialog">
             <div class="modal-content">
@@ -562,6 +562,7 @@
                 </div>
                 <div class="modal-body">
                     <form id="planForm" onsubmit="handleSavePlan(event)">
+                        <input type="hidden" id="planIdInput" value="">
                         <div class="mb-3">
                             <label class="form-label small fw-bold">Package Name</label>
                             <input type="text" id="planNameInput" class="form-control" placeholder="e.g. 3 Hours Pass" required>
@@ -573,18 +574,19 @@
                         <div class="row g-2 mb-3">
                             <div class="col-6">
                                 <label class="form-label small fw-bold">Price (₦)</label>
-                                <input type="number" id="planPriceInput" class="form-control" placeholder="250" required>
+                                <input type="number" id="planPriceInput" class="form-control" placeholder="250" min="0" required>
                             </div>
                             <div class="col-6">
                                 <label class="form-label small fw-bold">Duration (Hours)</label>
-                                <input type="number" id="planDurationInput" class="form-control" placeholder="3" required>
+                                <input type="number" id="planDurationInput" class="form-control" placeholder="3" min="0" required>
                             </div>
                         </div>
                         <div class="mb-3">
-                            <label class="form-label small fw-bold">Speed Limit Text</label>
-                            <input type="text" id="planSpeedInput" class="form-control" placeholder="e.g. 5 Mbps">
+                            <label class="form-label small fw-bold">Speed Limit (Mbps)</label>
+                            <input type="text" id="planSpeedInput" class="form-control" placeholder="e.g. 20 Mbps or 50 Mbps" required>
+                            <small class="text-muted">Updates MikroTik router queue speed immediately &amp; syncs the login portal.</small>
                         </div>
-                        <button type="submit" class="btn btn-primary w-100 fw-bold">Save Package</button>
+                        <button type="submit" id="planSaveBtn" class="btn btn-primary w-100 fw-bold">Save &amp; Sync Router</button>
                     </form>
                 </div>
             </div>
@@ -1080,6 +1082,7 @@
             container.innerHTML = plans.map(p => {
                 const isActive = p.active !== false;
                 const isFree = p.price === 0 || p.isFree;
+                const safeId = escapeHtml(p.id);
                 return `
                 <div class="col-md-6 col-xl-3">
                     <div class="card-custom p-4 h-100 position-relative d-flex flex-column ${isFree ? 'border-success' : ''}" style="${!isActive ? 'opacity: 0.72;' : ''}">
@@ -1095,11 +1098,16 @@
                             <div><i class="fa-solid fa-gauge text-muted me-2"></i> Speed: <strong>${escapeHtml(p.speed || 'Unlimited')}</strong></div>
                             <div><i class="fa-solid fa-network-wired text-muted me-2"></i> Profile: <code>${escapeHtml(p.profile)}</code></div>
                         </div>
-                        <div class="mt-auto pt-2 border-top d-flex justify-content-between gap-2">
-                            <button class="btn ${isActive ? 'btn-outline-warning' : 'btn-success'} btn-sm fw-bold" onclick="togglePlanActive('${p.id}', ${!isActive})">
+                        <div class="mt-auto pt-2 border-top d-flex flex-wrap justify-content-between gap-2">
+                            <button class="btn ${isActive ? 'btn-outline-warning' : 'btn-success'} btn-sm fw-bold" data-id="${safeId}" onclick="togglePlanActive(this.dataset.id, ${!isActive})">
                                 <i class="fa-solid ${isActive ? 'fa-pause' : 'fa-play'} me-1"></i> ${isActive ? 'Disable' : 'Enable'}
                             </button>
-                            ${p.id !== 'Free-Test-Pass' ? `<button class="btn btn-outline-danger btn-sm" onclick="deletePlan('${p.id}')"><i class="fa-solid fa-trash"></i></button>` : ''}
+                            <div class="d-flex gap-1">
+                                <button class="btn btn-outline-primary btn-sm fw-bold" data-id="${safeId}" onclick="showEditPlanModal(this.dataset.id)">
+                                    <i class="fa-solid fa-pen-to-square me-1"></i> Edit
+                                </button>
+                                ${p.id !== 'Free-Test-Pass' ? `<button class="btn btn-outline-danger btn-sm" data-id="${safeId}" onclick="deletePlan(this.dataset.id)"><i class="fa-solid fa-trash"></i></button>` : ''}
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -1113,22 +1121,70 @@
 
         function showAddPlanModal() {
             document.getElementById('planForm').reset();
+            document.getElementById('planIdInput').value = '';
+            document.getElementById('planModalTitle').innerText = 'Add New Package';
+            document.getElementById('planProfileInput').disabled = false;
+            document.getElementById('planPriceInput').disabled = false;
+            document.getElementById('planDurationInput').disabled = false;
+            document.getElementById('planSaveBtn').innerText = 'Save Package';
+            const modal = new bootstrap.Modal(document.getElementById('planModal'));
+            modal.show();
+        }
+
+        function showEditPlanModal(id) {
+            const p = allPlans.find(x => x.id === id);
+            if (!p) return;
+            const isFree = p.id === 'Free-Test-Pass' || p.isFree;
+            document.getElementById('planForm').reset();
+            document.getElementById('planIdInput').value = p.id;
+            document.getElementById('planModalTitle').innerText = `Edit Package — ${p.name}`;
+            document.getElementById('planNameInput').value = p.name || '';
+            document.getElementById('planProfileInput').value = p.profile || p.id;
+            document.getElementById('planProfileInput').disabled = true;
+            document.getElementById('planPriceInput').value = Number(p.price) || 0;
+            document.getElementById('planPriceInput').disabled = isFree;
+            document.getElementById('planDurationInput').value = Number(p.durationHours) || 0;
+            document.getElementById('planDurationInput').disabled = isFree;
+            document.getElementById('planSpeedInput').value = p.speed || '';
+            document.getElementById('planSaveBtn').innerText = 'Save & Sync Router';
             const modal = new bootstrap.Modal(document.getElementById('planModal'));
             modal.show();
         }
 
         async function handleSavePlan(e) {
             e.preventDefault();
+            const editingId = document.getElementById('planIdInput').value.trim();
+            const existing = editingId ? allPlans.find(x => x.id === editingId) : null;
+            const profileVal = document.getElementById('planProfileInput').value.trim();
+            const durationHoursVal = Number(document.getElementById('planDurationInput').value);
+            const rawSpeed = document.getElementById('planSpeedInput').value.trim() || 'Standard';
+            const normalizedSpeed = /^\d+(\.\d+)?$/.test(rawSpeed) ? `${rawSpeed} Mbps` : rawSpeed;
+
+            let durationText = durationHoursVal + ' Hours';
+            if (existing) {
+                if (existing.isFree || existing.id === 'Free-Test-Pass') {
+                    durationText = existing.duration || 'Unlimited (Until Disabled)';
+                } else if (Number(existing.durationHours) === durationHoursVal && existing.duration) {
+                    durationText = existing.duration;
+                }
+            }
+
             const plan = {
-                id: document.getElementById('planProfileInput').value.trim(),
+                id: editingId || profileVal,
                 name: document.getElementById('planNameInput').value.trim(),
-                profile: document.getElementById('planProfileInput').value.trim(),
+                profile: existing ? (existing.profile || existing.id) : profileVal,
                 price: Number(document.getElementById('planPriceInput').value),
-                duration: document.getElementById('planDurationInput').value + ' Hours',
-                durationHours: Number(document.getElementById('planDurationInput').value),
-                speed: document.getElementById('planSpeedInput').value.trim() || 'Standard',
-                active: true
+                duration: durationText,
+                durationHours: existing && (existing.isFree || existing.id === 'Free-Test-Pass') ? 0 : durationHoursVal,
+                speed: normalizedSpeed,
+                isFree: existing ? Boolean(existing.isFree) : false,
+                active: existing ? (existing.active !== false) : true
             };
+
+            const saveBtn = document.getElementById('planSaveBtn');
+            const origText = saveBtn.innerText;
+            saveBtn.disabled = true;
+            saveBtn.innerText = 'Saving & Syncing...';
 
             try {
                 const res = await fetch(`${API_BASE}/api/admin/plans`, {
@@ -1139,12 +1195,16 @@
                 const data = await res.json();
                 if (data.status) {
                     bootstrap.Modal.getInstance(document.getElementById('planModal')).hide();
-                    loadPlans();
+                    await loadPlans();
+                    alert(`Saved "${plan.name}" (${plan.speed}). MikroTik router profile & login portal sync queued!`);
                 } else {
                     alert('Failed to save plan: ' + (data.error || 'Unknown error'));
                 }
             } catch (err) {
                 alert(err.message);
+            } finally {
+                saveBtn.disabled = false;
+                saveBtn.innerText = origText;
             }
         }
 

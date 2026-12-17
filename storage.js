@@ -50,8 +50,8 @@ const DEFAULT_PLANS = [
         name: 'Free Testing Pass',
         profile: 'Free-Test-Pass',
         price: 0,
-        duration: '1 Hour',
-        durationHours: 1,
+        duration: 'Unlimited (Until Disabled)',
+        durationHours: 0,
         speed: '3 Mbps',
         isFree: true,
         active: false
@@ -86,18 +86,23 @@ class Store {
                     ...parsed,
                     plans: parsed.plans && parsed.plans.length ? parsed.plans : DEFAULT_PLANS
                 };
-                if (!this.data.plans.some(p => p.id === 'Free-Test-Pass')) {
+                const existingFree = this.data.plans.find(p => p.id === 'Free-Test-Pass');
+                if (!existingFree) {
                     this.data.plans.push({
                         id: 'Free-Test-Pass',
                         name: 'Free Testing Pass',
                         profile: 'Free-Test-Pass',
                         price: 0,
-                        duration: '1 Hour',
-                        durationHours: 1,
+                        duration: 'Unlimited (Until Disabled)',
+                        durationHours: 0,
                         speed: '3 Mbps',
                         isFree: true,
                         active: false
                     });
+                    this.save();
+                } else if (existingFree.durationHours !== 0) {
+                    existingFree.duration = 'Unlimited (Until Disabled)';
+                    existingFree.durationHours = 0;
                     this.save();
                 }
             } else {
@@ -254,6 +259,23 @@ class Store {
             this.save();
         }
         return newlyExpired;
+    }
+
+    expireFreeTestVouchers() {
+        const revoked = [];
+        let changed = false;
+        this.data.vouchers.forEach(v => {
+            if (v.status === 'active' && (v.source === 'FREE_TEST' || v.profile === 'Free-Test-Pass')) {
+                v.status = 'expired';
+                v.expires_at = new Date().toISOString();
+                revoked.push(v.code);
+                changed = true;
+            }
+        });
+        if (changed) {
+            this.save();
+        }
+        return revoked;
     }
 
     // --- STATS ---

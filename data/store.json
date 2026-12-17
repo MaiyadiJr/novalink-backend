@@ -91,8 +91,8 @@
       "name": "Free Testing Pass",
       "profile": "Free-Test-Pass",
       "price": 0,
-      "duration": "1 Hour",
-      "durationHours": 1,
+      "duration": "Unlimited (Until Disabled)",
+      "durationHours": 0,
       "speed": "3 Mbps",
       "isFree": true,
       "active": false

@@ -301,7 +301,7 @@
             <div style="display: flex; justify-content: space-between; align-items: center;">
                 <div style="text-align: left;">
                     <div class="plan-name" id="free-plan-title" style="color: #4ade80;">🎁 Free Testing Pass</div>
-                    <div class="plan-speed" id="free-plan-meta">⚡ 1 Hour • 3 Mbps • No Payment Required</div>
+                    <div class="plan-speed" id="free-plan-meta">⚡ Unlimited (Until Disabled) • 3 Mbps • No Payment Required</div>
                 </div>
                 <div class="plan-price" style="font-size: 16px; color: #22c55e;">FREE</div>
             </div>
@@ -701,7 +701,7 @@ $(endif)
         document.getElementById('receipt-amount').innerText = isFree ? 'FREE (₦0)' : `₦${Number(data.amount).toLocaleString()}`;
         document.getElementById('receipt-ref').innerText = data.reference;
 
-        const expiryDate = data.expires_at ? new Date(data.expires_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : 'Based on usage';
+        const expiryDate = data.expires_at ? new Date(data.expires_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : (isFree ? 'Until Free Access is Disabled' : 'Based on usage');
         document.getElementById('receipt-expires').innerText = expiryDate;
 
         localStorage.setItem('novalink_recent_voucher', JSON.stringify({

@@ -12,7 +12,7 @@ const DEFAULT_PLANS = [
         price: 100,
         duration: '1 Hour',
         durationHours: 1,
-        speed: '3 Mbps',
+        speed: '20 Mbps',
         active: true
     },
     {
@@ -103,6 +103,11 @@ class Store {
                 } else if (existingFree.durationHours !== 0) {
                     existingFree.duration = 'Unlimited (Until Disabled)';
                     existingFree.durationHours = 0;
+                    this.save();
+                }
+                const oneHourPlan = this.data.plans.find(p => p.id === '1-Hour-3Mbps');
+                if (oneHourPlan && oneHourPlan.speed === '3 Mbps') {
+                    oneHourPlan.speed = '20 Mbps';
                     this.save();
                 }
             } else {

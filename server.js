@@ -945,7 +945,7 @@ app.get('/api/router-sync.rsc', (req, res) => {
         q.roamingConfigured = true;
         script += `:do { /ip hotspot profile set [find] login-by=cookie,http-chap,http-pap http-cookie-lifetime=30d } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="default"] add-mac-cookie=no } on-error={}\r\n`;
-        script += `:do { /ip hotspot user profile set [find where name="1-Hour-3Mbps"] add-mac-cookie=yes mac-cookie-timeout=1h } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="1-Hour-3Mbps"] add-mac-cookie=yes mac-cookie-timeout=1h rate-limit="20M/20M" } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="24-Hours-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1d } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="7-Days-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1w } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="1-Month-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;

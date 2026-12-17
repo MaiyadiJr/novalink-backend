@@ -949,8 +949,8 @@ app.get('/api/router-sync.rsc', (req, res) => {
         script += `:do { /ip hotspot user profile set [find where name="24-Hours-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1d } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="7-Days-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=1w } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="1-Month-5Mbps"] add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
-        script += `:do { /ip hotspot user profile add name="Free-Test-Pass" address-pool=hotspot-pool session-timeout=none idle-timeout=none rate-limit="3M/3M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=30d } on-error={}\r\n`;
-        script += `:do { /ip hotspot user profile set [find where name="Free-Test-Pass"] session-timeout=none idle-timeout=none rate-limit="3M/3M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=30d } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile add name="Free-Test-Pass" address-pool=hotspot-pool idle-timeout=none rate-limit="3M/3M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
+        script += `:do { /ip hotspot user profile set [find where name="Free-Test-Pass"] idle-timeout=none rate-limit="3M/3M" shared-users=1 add-mac-cookie=yes mac-cookie-timeout=4w2d } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="flash/hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={}\r\n`;

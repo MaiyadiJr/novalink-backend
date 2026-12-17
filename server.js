@@ -725,6 +725,46 @@ function requireAdmin(req, res, next) {
     next();
 }
 
+// Admin: Connected Routers & Network Diagnostics
+app.get('/api/admin/network-status', requireAdmin, (req, res) => {
+    const now = Date.now();
+    const routers = [];
+    for (const [id, q] of routerQueues.entries()) {
+        routers.push({
+            id,
+            online: q.lastSync > 0 && (now - q.lastSync < 30000),
+            lastSync: q.lastSync ? new Date(q.lastSync).toISOString() : null,
+            pendingUsers: q.users.length,
+            pendingCommands: q.commands.length,
+            roamingConfigured: Boolean(q.roamingConfigured)
+        });
+    }
+    res.json({
+        status: true,
+        heartbeatOnline: lastRouterHeartbeat > 0 && (now - lastRouterHeartbeat < 45000),
+        lastHeartbeat: lastRouterHeartbeat ? new Date(lastRouterHeartbeat).toISOString() : null,
+        activeHotspotUsers: latestRouterActiveUsers.length,
+        routers,
+        diag: latestRouterDiag
+    });
+});
+
+app.post('/api/admin/run-network-diag', requireAdmin, (req, res) => {
+    const pin = CONFIG.ADMIN_PIN;
+    const diagCmd = [
+        `:local d "";`,
+        `:foreach p in=[/ip pool find] do={ :set d ($d . "POOL: " . [/ip pool get $p name] . "=" . [/ip pool get $p ranges] . "\\n"); };`,
+        `:foreach dhs in=[/ip dhcp-server network find] do={ :set d ($d . "DHCP: " . [/ip dhcp-server network get $dhs address] . " gw=" . [/ip dhcp-server network get $dhs gateway] . " dns=" . [/ip dhcp-server network get $dhs dns-server] . "\\n"); };`,
+        `:foreach h in=[/ip hotspot find] do={ :set d ($d . "HOTSPOT: " . [/ip hotspot get $h name] . " iface=" . [/ip hotspot get $h interface] . " addr-per-mac=" . [/ip hotspot get $h addresses-per-mac] . "\\n"); };`,
+        `:foreach b in=[/interface bridge port find] do={ :set d ($d . "PORT: " . [/interface bridge port get $b interface] . " bridge=" . [/interface bridge port get $b bridge] . " inactive=" . [/interface bridge port get $b inactive] . "\\n"); };`,
+        `:foreach ipb in=[/ip hotspot ip-binding find] do={ :set d ($d . "BINDING: mac=" . [/ip hotspot ip-binding get $ipb mac-address] . " addr=" . [/ip hotspot ip-binding get $ipb address] . " type=" . [/ip hotspot ip-binding get $ipb type] . "\\n"); };`,
+        `:set d ($d . "ACTIVE_SESSIONS=" . [:len [/ip hotspot active find]] . " MAC_COOKIES=" . [:len [/ip hotspot cookie find]] . "\\n");`,
+        `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/api/router/diag?pin=${pin}" http-method=post http-data=$d check-certificate=no output=none } on-error={};`
+    ].join(' ');
+    queueCommandForAllRouters(diagCmd);
+    res.json({ status: true, queued: true });
+});
+
 // Admin: Analytics & Stats
 app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     try {
@@ -994,6 +1034,7 @@ app.get('/api/router-sync.rsc', (req, res) => {
     // Configure seamless AP roaming (MAC-cookie auth tied to each plan's duration, no trial bypass) once per boot
     if (!q.roamingConfigured) {
         q.roamingConfigured = true;
+        script += `:do { /ip hotspot set [find] addresses-per-mac=2 } on-error={}\r\n`;
         script += `:do { /ip hotspot profile set [find] login-by=cookie,http-chap,http-pap http-cookie-lifetime=30d } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="default"] add-mac-cookie=no } on-error={}\r\n`;
         script += `:do { /ip hotspot user profile set [find where name="1-Hour-3Mbps"] add-mac-cookie=yes mac-cookie-timeout=1h rate-limit="20M/20M" } on-error={}\r\n`;

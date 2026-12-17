@@ -254,6 +254,11 @@
                     <i class="fa-solid fa-magnifying-glass"></i> Payment Verifier
                 </a>
             </li>
+            <li>
+                <a href="#network" onclick="switchTab('network')">
+                    <i class="fa-solid fa-wifi"></i> Network &amp; AP Setup
+                </a>
+            </li>
         </ul>
         <div class="sidebar-footer">
             <div class="d-flex align-items-center justify-content-between">
@@ -550,6 +555,74 @@
                 <div id="verifyResultBox" class="mt-4 d-none" style="max-width: 600px;"></div>
             </div>
         </section>
+
+        <!-- 7. NETWORK & AP SETUP TAB -->
+        <section id="tab-network" class="tab-content d-none">
+            <div class="row g-4">
+                <!-- Connected Routers & Live Diagnostics -->
+                <div class="col-lg-6">
+                    <div class="card-custom p-4 h-100">
+                        <div class="d-flex justify-content-between align-items-center mb-3">
+                            <h5 class="fw-bold mb-0"><i class="fa-solid fa-server text-primary me-2"></i> Connected MikroTik Routers</h5>
+                            <button class="btn btn-primary btn-sm fw-bold" id="runDiagBtn" onclick="runRouterNetworkDiag()">
+                                <i class="fa-solid fa-stethoscope me-1"></i> Run RB5009 Check
+                            </button>
+                        </div>
+                        <div id="connectedRoutersList" class="mb-3 small text-secondary">Loading router status...</div>
+                        <label class="form-label small fw-bold text-secondary">Live RB5009 Bridge, Pool &amp; Hotspot Output</label>
+                        <pre id="routerDiagOutput" class="bg-dark text-light p-3 rounded small mb-0" style="min-height: 150px; max-height: 280px; overflow: auto; font-size: 12px;">Click "Run RB5009 Check" to inspect live pools, bridge ports, IP bindings, and hotspot sessions.</pre>
+                    </div>
+                </div>
+
+                <!-- Unified Single-SSID & UniFi U7 Pro Blueprint -->
+                <div class="col-lg-6">
+                    <div class="card-custom p-4 h-100">
+                        <h5 class="fw-bold mb-2"><i class="fa-solid fa-wifi text-success me-2"></i> Single-SSID Standard: <code>NovaLink WiFi</code></h5>
+                        <p class="text-secondary small mb-3">Use these exact settings on <strong>every Access Point</strong> so phones keep the same MAC address and roam automatically without re-entering vouchers.</p>
+                        <div class="list-group list-group-flush small mb-3">
+                            <div class="list-group-item px-0">
+                                <strong>1. Ubiquiti UniFi U7 Pro (e.g. MAC <code>8C:30:66:6A:C2:E8</code>):</strong><br>
+                                • Wi-Fi Name (SSID): <code>NovaLink WiFi</code> (<strong>2.4 GHz + 5 GHz only</strong> — keep <strong>6 GHz OFF</strong> on the Open guest SSID).<br>
+                                • Security: <strong>Open</strong> (no Wi-Fi password) and UniFi <strong>Hotspot / Guest Portal = OFF</strong>.<br>
+                                • Roaming: Enable <strong>Fast Roaming (802.11r) / BSS Transition</strong>; keep Client Isolation off (or allow gateway <code>192.168.88.1</code>).<br>
+                                • Power &amp; Uplink: Connect via <strong>PoE+ (802.3at)</strong> injector/switch into RB5009 <code>bridge-hotspot</code> (<code>ether2</code> is 2.5GbE).
+                            </div>
+                            <div class="list-group-item px-0">
+                                <strong>2. Any Other AP / Router (TP-Link, Tenda, etc.):</strong><br>
+                                • Switch Operating Mode to <strong>AP Mode (Bridge)</strong> &amp; turn AP's own <strong>DHCP Server OFF</strong>.<br>
+                                • Match SSID <code>NovaLink WiFi</code>, <strong>Open</strong> security, 2.4 GHz at <strong>20 MHz</strong> on staggered channels <strong>1, 6, or 11</strong>.
+                            </div>
+                            <div class="list-group-item px-0">
+                                <strong>3. Reserved AP Management IPs (Outside Hotspot Pool):</strong><br>
+                                • Reserve <code>192.168.88.2 – 192.168.88.20</code> for APs (U7 Pro = <code>192.168.88.2</code>); Hotspot DHCP pool = <code>192.168.88.21–192.168.88.254</code>.
+                            </div>
+                        </div>
+                        <button class="btn btn-outline-primary btn-sm fw-bold" onclick="copyRb5009PoolScript()">
+                            <i class="fa-regular fa-copy me-1"></i> Copy RB5009 Pool &amp; U7 Pro Static Lease Commands
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Future Multi-Area Router Script Generator -->
+                <div class="col-12">
+                    <div class="card-custom p-4">
+                        <h5 class="fw-bold mb-1"><i class="fa-solid fa-code-branch text-info me-2"></i> Add Future MikroTik Router in Another Area</h5>
+                        <p class="text-secondary small mb-3">When expanding to another location with a separate MikroTik router sharing <code>NovaLink WiFi</code>, enter an Area ID (e.g. <code>area2</code>) and run the generated command in WinBox Terminal on the new router.</p>
+                        <div class="row g-2 align-items-center mb-3" style="max-width: 480px;">
+                            <div class="col-8">
+                                <input type="text" id="areaRouterIdInput" class="form-control form-control-sm" value="area2" placeholder="e.g. area2" oninput="renderMultiAreaScript()">
+                            </div>
+                            <div class="col-4">
+                                <button class="btn btn-outline-secondary btn-sm w-100 fw-bold" onclick="copyMultiAreaScript()">
+                                    <i class="fa-regular fa-copy me-1"></i> Copy Script
+                                </button>
+                            </div>
+                        </div>
+                        <pre id="multiAreaScriptBox" class="bg-dark text-light p-3 rounded small mb-0" style="overflow-x: auto; font-size: 12px;"></pre>
+                    </div>
+                </div>
+            </div>
+        </section>
     </main>
 
     <!-- ADD / EDIT PLAN MODAL -->
@@ -674,7 +747,8 @@
                 'vouchers': 'Voucher Generator & Inventory',
                 'active-users': 'Live Hotspot Sessions',
                 'plans': 'Packages & Pricing Management',
-                'verifier': 'Paystack Payment Verifier'
+                'verifier': 'Paystack Payment Verifier',
+                'network': 'Network & Unified AP Setup'
             };
             document.getElementById('sectionTitle').innerText = titles[tabId] || 'Console';
             refreshCurrentTab();
@@ -687,6 +761,7 @@
             else if (currentTab === 'vouchers') loadVouchers();
             else if (currentTab === 'active-users') loadActiveUsers();
             else if (currentTab === 'plans') loadPlans();
+            else if (currentTab === 'network') loadNetworkStatus();
         }
 
         function loadAllData() {
@@ -1283,6 +1358,92 @@
                 box.className = 'card-custom p-4 mt-4 alert alert-danger';
                 box.innerHTML = `<i class="fa-solid fa-triangle-exclamation me-2"></i> Failed to connect: ${err.message}`;
             }
+        }
+
+        // 7. NETWORK & AP SETUP
+        async function loadNetworkStatus() {
+            renderMultiAreaScript();
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/network-status?pin=${encodeURIComponent(adminPin)}`);
+                const data = await res.json();
+                const box = document.getElementById('connectedRoutersList');
+                const diagBox = document.getElementById('routerDiagOutput');
+                if (data.status && box) {
+                    const rows = (data.routers || []).map(r => `
+                        <div class="d-flex justify-content-between align-items-center border rounded p-2 mb-2 bg-light">
+                            <div>
+                                <span class="badge ${r.online ? 'bg-success' : 'bg-secondary'} me-2">${r.online ? 'ONLINE' : 'STANDBY'}</span>
+                                <strong>Router: ${escapeHtml(r.id)}</strong>
+                                <span class="text-muted ms-2">Last sync: ${r.lastSync ? new Date(r.lastSync).toLocaleTimeString() : 'Never'}</span>
+                            </div>
+                            <span class="small text-muted">Pending: ${r.pendingUsers} users / ${r.pendingCommands} cmds</span>
+                        </div>
+                    `).join('');
+                    box.innerHTML = (rows || '<div class="text-muted">No routers registered yet.</div>') +
+                        `<div class="small text-muted">Heartbeat: ${data.heartbeatOnline ? '<span class="text-success fw-bold">Live</span>' : 'Waiting'} • Active Sessions: <strong>${data.activeHotspotUsers || 0}</strong></div>`;
+                    if (diagBox && data.diag && data.diag.data) {
+                        diagBox.textContent = `[Updated: ${new Date(data.diag.updatedAt).toLocaleString()}]\n${data.diag.data}`;
+                    }
+                }
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        async function runRouterNetworkDiag() {
+            const btn = document.getElementById('runDiagBtn');
+            const diagBox = document.getElementById('routerDiagOutput');
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Running on RB5009...';
+            diagBox.textContent = 'Queued diagnostic check on MikroTik RB5009... waiting for 5s sync cycle...';
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/run-network-diag`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pin: adminPin })
+                });
+                const d = await res.json();
+                if (!d.status) throw new Error(d.error || 'Failed to queue check');
+                setTimeout(async () => {
+                    await loadNetworkStatus();
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fa-solid fa-stethoscope me-1"></i> Run RB5009 Check';
+                }, 6500);
+            } catch (e) {
+                diagBox.textContent = 'Error: ' + e.message;
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-stethoscope me-1"></i> Run RB5009 Check';
+            }
+        }
+
+        function copyRb5009PoolScript() {
+            const script = [
+                '# 1. Reserve 192.168.88.2 - 192.168.88.20 for Access Points (phones start at .21)',
+                '/ip pool set [find where name="hotspot-pool"] ranges=192.168.88.21-192.168.88.254',
+                '# 2. Assign static IP 192.168.88.2 to Ubiquiti U7 Pro (MAC 8C:30:66:6A:C2:E8)',
+                ':do { /ip dhcp-server lease add mac-address=8C:30:66:6A:C2:E8 address=192.168.88.2 comment="UniFi U7 Pro AP-1" } on-error={}',
+                '# 3. Allow rapid MAC handoff across APs on the same SSID',
+                '/ip hotspot set [find] addresses-per-mac=2',
+                '/ip hotspot profile set [find] login-by=cookie,http-chap,http-pap http-cookie-lifetime=30d'
+            ].join('\n');
+            navigator.clipboard.writeText(script);
+            alert('RB5009 AP reservation & roaming commands copied! Paste into WinBox -> Terminal.');
+        }
+
+        function renderMultiAreaScript() {
+            const box = document.getElementById('multiAreaScriptBox');
+            if (!box) return;
+            const rawId = (document.getElementById('areaRouterIdInput')?.value || 'area2').trim().replace(/[^a-zA-Z0-9_-]/g, '') || 'area2';
+            const pinVal = adminPin || 'YOUR_ADMIN_PIN';
+            box.textContent =
+`/system scheduler add name="novalink-sync" interval=5s on-event=":local url \\"https://novalink-backend-uyja.onrender.com/api/router-sync.rsc?pin=${pinVal}&router=${rawId}\\"; /tool fetch url=\\$url dst-path=novalink_sync.rsc check-certificate=no; :if ([/file find name=novalink_sync.rsc] != \\"\\") do={ :local c [/file get novalink_sync.rsc contents]; :if ([:len \\$c] > 30) do={ /import file-name=novalink_sync.rsc }; /file remove novalink_sync.rsc }"`;
+        }
+
+        function copyMultiAreaScript() {
+            renderMultiAreaScript();
+            const text = document.getElementById('multiAreaScriptBox')?.textContent || '';
+            navigator.clipboard.writeText(text);
+            alert('Multi-area MikroTik sync scheduler command copied!');
         }
 
         // Utilities

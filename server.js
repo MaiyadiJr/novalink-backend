@@ -56,13 +56,13 @@ let latestRouterActiveUsers = [];
 let lastRouterHeartbeat = 0;
 let latestPortStates = {};
 let lastApTelemetryAt = 0;
-const macToPortMap = new Map();
+const macToMetaMap = new Map();
 let lastPaystackTxSyncAt = 0;
 
 function buildApTelemetryCommand(pin) {
     return [
         `:local t "";`,
-        `:foreach a in=[/ip hotspot active find] do={ :local m [/ip hotspot active get $a mac-address]; :local p ""; :do { :set p [/interface bridge host get [find where mac-address=$m bridge="bridge-hotspot"] on-interface] } on-error={}; :set t ($t . "ACT|" . [/ip hotspot active get $a user] . "|" . [/ip hotspot active get $a address] . "|" . $m . "|" . [/ip hotspot active get $a uptime] . "|" . [/ip hotspot active get $a bytes-out] . "|" . [/ip hotspot active get $a bytes-in] . "|" . $p . "\\n"); };`,
+        `:foreach a in=[/ip hotspot active find] do={ :local u [/ip hotspot active get $a user]; :local m [/ip hotspot active get $a mac-address]; :local p ""; :local hn ""; :local prof ""; :local tl ""; :do { :local bh [/interface bridge host find where mac-address=$m bridge="bridge-hotspot"]; :if ([:len $bh] > 0) do={ :set p [/interface bridge host get [:pick $bh 0] on-interface] } } on-error={}; :do { :local dl [/ip dhcp-server lease find where mac-address=$m]; :if ([:len $dl] > 0) do={ :set hn [/ip dhcp-server lease get [:pick $dl 0] host-name] } } on-error={}; :do { :local hu [/ip hotspot user find where name=$u]; :if ([:len $hu] > 0) do={ :set prof [/ip hotspot user get [:pick $hu 0] profile] } } on-error={}; :do { :set tl [/ip hotspot active get $a session-time-left] } on-error={}; :set t ($t . "ACT|" . $u . "|" . [/ip hotspot active get $a address] . "|" . $m . "|" . [/ip hotspot active get $a uptime] . "|" . [/ip hotspot active get $a bytes-out] . "|" . [/ip hotspot active get $a bytes-in] . "|" . $p . "|" . $hn . "|" . $prof . "|" . $tl . "\\n"); };`,
         `:foreach e in=[/interface ethernet find] do={ :set t ($t . "ETH|" . [/interface ethernet get $e name] . "|" . [/interface ethernet get $e running] . "\\n"); };`,
         `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/api/router/ap-telemetry?pin=${pin}" http-method=post http-header-field="Content-Type: text/plain" http-data=$t check-certificate=no output=none } on-error={};`
     ].join(' ');
@@ -766,8 +766,15 @@ app.post('/api/router/heartbeat', (req, res) => {
     if (Array.isArray(req.body?.users)) {
         latestRouterActiveUsers = req.body.users.map(u => {
             const mac = String(u['mac-address'] || u.mac || '').toUpperCase();
-            const knownPort = u.port || (mac ? macToPortMap.get(mac) : '') || '';
-            return { ...u, 'mac-address': mac || u['mac-address'], port: knownPort };
+            const meta = mac ? macToMetaMap.get(mac) : null;
+            return {
+                ...u,
+                'mac-address': mac || u['mac-address'],
+                port: u.port || meta?.port || '',
+                deviceName: u.deviceName || meta?.deviceName || '',
+                profile: u.profile || meta?.profile || '',
+                timeLeft: u.timeLeft || meta?.timeLeft || ''
+            };
         });
         lastRouterHeartbeat = Date.now();
     }
@@ -886,7 +893,18 @@ app.post('/api/router/ap-telemetry', express.text({ type: '*/*', limit: '1mb' })
             if (parts[0] === 'ACT' && parts.length >= 8) {
                 const mac = (parts[3] || '').toUpperCase();
                 const port = parts[7] || '';
-                if (mac && port) macToPortMap.set(mac, port);
+                const deviceName = (parts[8] || '').trim();
+                const profile = (parts[9] || '').trim();
+                const timeLeft = (parts[10] || '').trim();
+                if (mac) {
+                    const prev = macToMetaMap.get(mac) || {};
+                    macToMetaMap.set(mac, {
+                        port: port || prev.port || '',
+                        deviceName: deviceName || prev.deviceName || '',
+                        profile: profile || prev.profile || '',
+                        timeLeft: timeLeft || prev.timeLeft || ''
+                    });
+                }
                 users.push({
                     user: parts[1] || 'Unknown',
                     address: parts[2] || '',
@@ -894,7 +912,10 @@ app.post('/api/router/ap-telemetry', express.text({ type: '*/*', limit: '1mb' })
                     uptime: parts[4] || '',
                     'bytes-out': Number(parts[5]) || 0,
                     'bytes-in': Number(parts[6]) || 0,
-                    port: port
+                    port: port,
+                    deviceName: deviceName,
+                    profile: profile,
+                    timeLeft: timeLeft
                 });
             } else if (parts[0] === 'ETH' && parts.length >= 3) {
                 ports[parts[1]] = {
@@ -1016,13 +1037,37 @@ app.get('/api/admin/ap-coverage', requireAdmin, (req, res) => {
     const aps = store.getAccessPoints();
     const mapConfig = store.getMapConfig();
     const activeUsers = Array.isArray(latestRouterActiveUsers) ? latestRouterActiveUsers : [];
+    const txByVoucher = new Map(store.getTransactions().filter(t => t.voucher).map(t => [t.voucher, t]));
+    const voucherByCode = new Map(store.getVouchers().map(v => [v.code, v]));
 
     const byPort = {};
     const unassignedUsers = [];
     const configuredPorts = new Set(aps.map(a => a.port).filter(Boolean));
 
-    for (const u of activeUsers) {
-        const port = u.port || '';
+    for (const rawU of activeUsers) {
+        const mac = String(rawU['mac-address'] || rawU.mac || '').toUpperCase();
+        const meta = mac ? macToMetaMap.get(mac) : null;
+        const code = rawU.user || rawU.name || 'Unknown';
+        const tx = txByVoucher.get(code);
+        const vRec = voucherByCode.get(code);
+        const port = rawU.port || meta?.port || '';
+
+        const u = {
+            user: code,
+            deviceName: rawU.deviceName || meta?.deviceName || '',
+            address: rawU.address || rawU.ip || '',
+            'mac-address': mac,
+            port: port,
+            profile: rawU.profile || meta?.profile || vRec?.profile || tx?.profile || '',
+            uptime: rawU.uptime || '',
+            timeLeft: rawU.timeLeft || meta?.timeLeft || '',
+            'bytes-out': Number(rawU['bytes-out'] ?? rawU.bytesOut) || 0,
+            'bytes-in': Number(rawU['bytes-in'] ?? rawU.bytesIn) || 0,
+            customerPhone: tx?.customer_phone || vRec?.customer_phone || '',
+            customerName: tx?.customer_name || '',
+            expiresAt: tx?.expires_at || vRec?.expires_at || null
+        };
+
         if (port && configuredPorts.has(port)) {
             if (!byPort[port]) byPort[port] = [];
             byPort[port].push(u);

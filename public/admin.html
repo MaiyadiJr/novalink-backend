@@ -828,23 +828,24 @@
             <div class="row g-4">
                 <div class="col-lg-8">
                     <div class="card-custom p-3">
-                        <div class="d-flex justify-content-between align-items-center mb-2">
-                            <h6 class="fw-bold mb-0"><i class="fa-solid fa-map-location-dot text-primary me-2"></i> Interactive Coverage Map &amp; Range (Drag APs to Match Layout)</h6>
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-2">
+                            <h6 class="fw-bold mb-0"><i class="fa-solid fa-map-location-dot text-primary me-2"></i> Interactive Coverage Map &amp; Live Devices (Click or Drag APs)</h6>
                             <div class="small text-secondary">
-                                <span class="me-3"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:rgba(56,189,248,0.35);border:1px solid #0284c7;"></span> 2.4 GHz Range</span>
-                                <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:rgba(34,197,94,0.28);border:1px dashed #16a34a;"></span> 5 GHz High-Speed</span>
+                                <span class="me-3"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:rgba(56,189,248,0.35);border:1px solid #0284c7;"></span> 2.4 GHz</span>
+                                <span class="me-3"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:rgba(34,197,94,0.28);border:1px dashed #16a34a;"></span> 5 GHz</span>
+                                <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:#4ade80;border:1px solid #ffffff;"></span> Connected Device</span>
                             </div>
                         </div>
                         <div class="rounded overflow-hidden border" style="background: #0f172a;">
-                            <svg id="apCoverageSvg" viewBox="0 0 120 80" style="width: 100%; height: 420px; display: block; cursor: grab; touch-action: none;"></svg>
+                            <svg id="apCoverageSvg" viewBox="0 0 120 80" style="width: 100%; height: 460px; display: block; cursor: grab; touch-action: none;"></svg>
                         </div>
                     </div>
                 </div>
 
                 <div class="col-lg-4">
                     <div class="card-custom p-4 h-100">
-                        <h6 class="fw-bold mb-3"><i class="fa-solid fa-sliders text-primary me-2"></i> Selected Access Point Details</h6>
-                        <div id="apInspectorEmpty" class="text-secondary small">Click an AP on the map or cards to inspect its connected users and edit its position or range.</div>
+                        <h6 class="fw-bold mb-3"><i class="fa-solid fa-sliders text-primary me-2"></i> Selected Access Point Settings</h6>
+                        <div id="apInspectorEmpty" class="text-secondary small">Click an AP on the map or cards to inspect its connected devices and edit its range.</div>
                         <div id="apInspectorForm" class="d-none">
                             <div class="mb-2">
                                 <label class="form-label small fw-bold mb-1">AP Name / Location</label>
@@ -880,15 +881,45 @@
                                     <input type="text" id="editApCh5" class="form-control form-control-sm" oninput="updateSelectedApField('channel5g', this.value)">
                                 </div>
                             </div>
-                            <div class="d-flex justify-content-between align-items-center mb-2">
-                                <strong class="small">Connected Users (<span id="selectedApUsersCount">0</span>)</strong>
+                            <div class="d-flex justify-content-between align-items-center pt-2 border-top">
+                                <span class="small text-secondary">Online here: <strong class="text-primary" id="selectedApUsersCount">0</strong> devices</span>
                                 <button type="button" class="btn btn-outline-danger btn-sm py-0 px-2" onclick="deleteSelectedApNode()" title="Remove AP from map">
-                                    <i class="fa-solid fa-trash"></i>
+                                    <i class="fa-solid fa-trash me-1"></i> Remove
                                 </button>
                             </div>
-                            <div id="selectedApUsersList" class="border rounded p-2 bg-light small" style="max-height: 170px; overflow-y: auto;"></div>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <!-- FULL-WIDTH CONNECTED DEVICES UNDER SELECTED ACCESS POINT -->
+            <div class="card-custom p-4 mt-4" id="apSelectedDevicesPanel">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div>
+                        <h5 class="fw-bold mb-0"><i class="fa-solid fa-mobile-screen-button text-success me-2"></i> Connected Devices on <span id="selectedApDevicesTitle" class="text-primary">Access Point</span></h5>
+                        <small class="text-secondary" id="selectedApDevicesSubtitle">Click any Access Point card or map pin above to view full details of every device connected under it.</small>
+                    </div>
+                    <span class="badge bg-success rounded-pill px-3 py-2" id="selectedApDevicesBadge">0 Devices Online</span>
+                </div>
+                <div class="table-responsive">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Device Name</th>
+                                <th>Voucher / User</th>
+                                <th>Plan / Profile</th>
+                                <th>Customer / Phone</th>
+                                <th>IP Address</th>
+                                <th>MAC Address</th>
+                                <th>Uptime / Remaining</th>
+                                <th>Data Used</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="selectedApDevicesTableBody">
+                            <tr><td colspan="9" class="text-center py-4 text-muted">Select an Access Point to view connected devices.</td></tr>
+                        </tbody>
+                    </table>
                 </div>
             </div>
         </section>
@@ -2086,17 +2117,36 @@
                 const r2 = Math.max(5, Number(ap.rangeMeters) || 35);
                 const r5 = Math.max(5, Number(ap.range5GhzMeters) || 22);
                 const isSel = ap.id === selectedApId;
-                const cnt = ap.userCount || 0;
+                const users = Array.isArray(ap.users) ? ap.users : [];
+                const cnt = users.length;
                 const pinFill = ap.online === false ? '#ef4444' : (isSel ? '#f59e0b' : '#38bdf8');
+
+                const deviceDots = users.map((u, idx) => {
+                    const angle = (idx / Math.max(1, cnt)) * Math.PI * 2 - Math.PI / 3;
+                    const orbit = Math.min(r5 * 0.72, Math.max(9, 10 + (idx % 2) * 5));
+                    const dx = Math.max(3, Math.min(w - 3, x + Math.cos(angle) * orbit));
+                    const dy = Math.max(3, Math.min(h - 3, y + Math.sin(angle) * orbit));
+                    const rawLabel = (u.deviceName || u.user || 'Device').trim();
+                    const shortLabel = rawLabel.length > 16 ? rawLabel.slice(0, 15) + '…' : rawLabel;
+                    const pillW = Math.max(8, shortLabel.length * 1.15 + 2.2);
+                    return `
+                        <line x1="${x}" y1="${y}" x2="${dx}" y2="${dy}" stroke="rgba(74,222,128,0.45)" stroke-width="0.25" stroke-dasharray="0.8 0.8" />
+                        <circle cx="${dx}" cy="${dy}" r="1.35" fill="#4ade80" stroke="#ffffff" stroke-width="0.35" />
+                        <rect x="${dx - pillW / 2}" y="${dy + 1.8}" width="${pillW}" height="3.0" rx="1.1" fill="rgba(15,23,42,0.88)" stroke="rgba(74,222,128,0.75)" stroke-width="0.22" />
+                        <text x="${dx}" y="${dy + 3.9}" text-anchor="middle" fill="#bbf7d0" font-size="1.85" font-weight="600">${escapeHtml(shortLabel)}</text>
+                    `;
+                }).join('');
+
                 return `
                     <g class="ap-node" data-apid="${escapeHtml(ap.id)}" style="cursor:grab;">
                         <circle cx="${x}" cy="${y}" r="${r2}" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.55)" stroke-width="0.35" />
                         <circle cx="${x}" cy="${y}" r="${r5}" fill="rgba(34,197,94,0.12)" stroke="rgba(34,197,94,0.65)" stroke-dasharray="1.4 1" stroke-width="0.35" />
-                        <circle cx="${x}" cy="${y}" r="${isSel ? 2.5 : 2.1}" fill="${pinFill}" stroke="#ffffff" stroke-width="0.45" />
+                        ${deviceDots}
+                        <circle cx="${x}" cy="${y}" r="${isSel ? 2.6 : 2.1}" fill="${pinFill}" stroke="#ffffff" stroke-width="0.45" />
                         <rect x="${x + 2.4}" y="${y - 3.6}" width="5.2" height="3.6" rx="1.6" fill="#0f172a" stroke="${pinFill}" stroke-width="0.35" />
                         <text x="${x + 5.0}" y="${y - 1.1}" text-anchor="middle" fill="#ffffff" font-size="2.3" font-weight="bold">${cnt}</text>
-                        <text x="${x}" y="${y + 4.8}" text-anchor="middle" fill="#f8fafc" font-size="2.5" font-weight="bold">${escapeHtml(ap.name)}</text>
-                        <text x="${x}" y="${y + 7.4}" text-anchor="middle" fill="#94a3b8" font-size="2.0">${escapeHtml(ap.port || '')} (${r2}m)</text>
+                        <text x="${x}" y="${y + 4.8}" text-anchor="middle" fill="#f8fafc" font-size="2.4" font-weight="bold">${escapeHtml(ap.name)}</text>
+                        <text x="${x}" y="${y + 7.2}" text-anchor="middle" fill="#94a3b8" font-size="1.9">${escapeHtml(ap.port || '')} • ${r2}m</text>
                     </g>
                 `;
             }).join('');
@@ -2157,9 +2207,17 @@
             const ap = apCoverageList.find(a => a.id === selectedApId);
             const empty = document.getElementById('apInspectorEmpty');
             const form = document.getElementById('apInspectorForm');
+            const titleEl = document.getElementById('selectedApDevicesTitle');
+            const subEl = document.getElementById('selectedApDevicesSubtitle');
+            const badgeEl = document.getElementById('selectedApDevicesBadge');
+            const tbody = document.getElementById('selectedApDevicesTableBody');
+
             if (!ap) {
                 empty.classList.remove('d-none');
                 form.classList.add('d-none');
+                if (titleEl) titleEl.innerText = 'Access Point';
+                if (badgeEl) badgeEl.innerText = '0 Devices Online';
+                if (tbody) tbody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-muted">Select an Access Point to view connected devices.</td></tr>';
                 return;
             }
             empty.classList.add('d-none');
@@ -2175,22 +2233,48 @@
 
             const users = Array.isArray(ap.users) ? ap.users : [];
             document.getElementById('selectedApUsersCount').innerText = users.length;
-            const listEl = document.getElementById('selectedApUsersList');
-            if (users.length === 0) {
-                listEl.innerHTML = '<div class="text-muted text-center py-2">No active users currently on this AP port.</div>';
-            } else {
-                listEl.innerHTML = users.map(u => `
-                    <div class="d-flex justify-content-between align-items-center border-bottom py-1">
-                        <div>
-                            <span class="voucher-badge">${escapeHtml(u.user || 'User')}</span>
-                            <div class="text-muted" style="font-size:11px;">${escapeHtml(u.address || '')} • ${escapeHtml(u['mac-address'] || '')}</div>
-                        </div>
-                        <div class="text-end" style="font-size:11px;">
-                            <div>${escapeHtml(u.uptime || '')}</div>
-                            <span class="text-primary">${formatBytes(u['bytes-out'] || 0)}</span>
-                        </div>
-                    </div>
-                `).join('');
+            if (titleEl) titleEl.innerText = `${ap.name} (${ap.ip || ap.port})`;
+            if (subEl) subEl.innerText = `RB5009 Port: ${ap.port || '—'} • Range: ${ap.rangeMeters || 35}m (2.4G) / ${ap.range5GhzMeters || 22}m (5G) • Channels: ${ap.channel2g || '—'} / ${ap.channel5g || '—'}`;
+            if (badgeEl) {
+                badgeEl.className = users.length > 0 ? 'badge bg-success rounded-pill px-3 py-2' : 'badge bg-secondary rounded-pill px-3 py-2';
+                badgeEl.innerText = `${users.length} Device${users.length === 1 ? '' : 's'} Online`;
+            }
+
+            if (tbody) {
+                if (users.length === 0) {
+                    tbody.innerHTML = `<tr><td colspan="9" class="text-center py-4 text-muted">No active devices currently connected under <strong>${escapeHtml(ap.name)}</strong> (${escapeHtml(ap.port || '')}).</td></tr>`;
+                } else {
+                    tbody.innerHTML = users.map(u => {
+                        const devName = u.deviceName || 'Unknown Device';
+                        const voucher = u.user || 'Unknown';
+                        const profile = u.profile || 'Hotspot Pass';
+                        const custInfo = [u.customerName, u.customerPhone].filter(Boolean).join(' • ') || '—';
+                        const timeLeft = u.timeLeft ? `${u.timeLeft} left` : 'Unlimited / Active';
+                        return `
+                            <tr>
+                                <td class="fw-bold"><i class="fa-solid fa-laptop-mobile text-success me-1"></i> ${escapeHtml(devName)}</td>
+                                <td><span class="voucher-badge">${escapeHtml(voucher)}</span></td>
+                                <td><span class="badge bg-info-subtle text-info border border-info-subtle">${escapeHtml(profile)}</span></td>
+                                <td class="small">${escapeHtml(custInfo)}</td>
+                                <td><code>${escapeHtml(u.address || '—')}</code></td>
+                                <td><small class="font-monospace text-secondary">${escapeHtml(u['mac-address'] || '—')}</small></td>
+                                <td class="small">
+                                    <div><i class="fa-regular fa-clock text-muted me-1"></i> ${escapeHtml(u.uptime || '—')}</div>
+                                    <div class="text-muted" style="font-size:11px;">${escapeHtml(timeLeft)}</div>
+                                </td>
+                                <td class="small">
+                                    <div class="text-primary">&darr; ${formatBytes(u['bytes-out'] || 0)}</div>
+                                    <div class="text-success">&uarr; ${formatBytes(u['bytes-in'] || 0)}</div>
+                                </td>
+                                <td>
+                                    <button class="btn btn-outline-danger btn-sm" data-user="${escapeHtml(voucher)}" onclick="disconnectUser(this.dataset.user)">
+                                        <i class="fa-solid fa-user-xmark"></i>
+                                    </button>
+                                </td>
+                            </tr>
+                        `;
+                    }).join('');
+                }
             }
         }
 
@@ -2200,6 +2284,7 @@
             ap[field] = val;
             renderApCoverageCards();
             renderApCoverageSvg();
+            renderSelectedApInspector();
         }
 
         function updateMapDimensions() {

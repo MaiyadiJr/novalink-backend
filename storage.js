@@ -58,12 +58,66 @@ const DEFAULT_PLANS = [
     }
 ];
 
+const DEFAULT_ACCESS_POINTS = [
+    {
+        id: 'ap-1',
+        name: 'AP-1 (Main / Reception)',
+        port: 'ether3',
+        ip: '192.168.88.2',
+        mac: '8C:30:66:6A:EC:04',
+        model: 'UniFi U7-Pro',
+        rangeMeters: 35,
+        range5GhzMeters: 22,
+        channel2g: '11',
+        channel5g: '40',
+        x: 28,
+        y: 42
+    },
+    {
+        id: 'ap-2',
+        name: 'AP-2 (Wing B)',
+        port: 'ether4',
+        ip: '192.168.88.3',
+        mac: '8C:30:66:6A:EF:C4',
+        model: 'UniFi U7-Pro',
+        rangeMeters: 35,
+        range5GhzMeters: 22,
+        channel2g: '1',
+        channel5g: '36',
+        x: 78,
+        y: 28
+    },
+    {
+        id: 'ap-3',
+        name: 'AP-3 (Wing C)',
+        port: 'ether5',
+        ip: '192.168.88.84',
+        mac: '8C:30:66:6A:C2:E8',
+        model: 'UniFi U7-Pro',
+        rangeMeters: 35,
+        range5GhzMeters: 22,
+        channel2g: '6',
+        channel5g: '48',
+        x: 70,
+        y: 62
+    }
+];
+
+const DEFAULT_MAP_CONFIG = {
+    widthMeters: 120,
+    heightMeters: 80,
+    environment: 'indoor'
+};
+
 class Store {
     constructor() {
         this.data = {
             transactions: [],
             vouchers: [],
+            webhookLogs: [],
             plans: DEFAULT_PLANS,
+            accessPoints: DEFAULT_ACCESS_POINTS,
+            mapConfig: { ...DEFAULT_MAP_CONFIG },
             settings: {
                 currency: 'NGN',
                 supportPhone: '',
@@ -84,6 +138,9 @@ class Store {
                 this.data = {
                     ...this.data,
                     ...parsed,
+                    webhookLogs: Array.isArray(parsed.webhookLogs) ? parsed.webhookLogs : [],
+                    accessPoints: Array.isArray(parsed.accessPoints) && parsed.accessPoints.length ? parsed.accessPoints : DEFAULT_ACCESS_POINTS,
+                    mapConfig: parsed.mapConfig ? { ...DEFAULT_MAP_CONFIG, ...parsed.mapConfig } : { ...DEFAULT_MAP_CONFIG },
                     plans: parsed.plans && parsed.plans.length ? parsed.plans : DEFAULT_PLANS
                 };
                 const existingFree = this.data.plans.find(p => p.id === 'Free-Test-Pass');
@@ -282,6 +339,66 @@ class Store {
             this.save();
         }
         return revoked;
+    }
+
+    // --- PAYSTACK WEBHOOK LOGS ---
+    addWebhookLog(entry) {
+        if (!Array.isArray(this.data.webhookLogs)) this.data.webhookLogs = [];
+        this.data.webhookLogs.unshift({
+            id: `wh_${Date.now()}_${Math.floor(Math.random() * 1000)}`,
+            receivedAt: new Date().toISOString(),
+            ...entry
+        });
+        if (this.data.webhookLogs.length > 200) {
+            this.data.webhookLogs = this.data.webhookLogs.slice(0, 200);
+        }
+        this.save();
+    }
+
+    getWebhookLogs(limit = 100) {
+        return (this.data.webhookLogs || []).slice(0, limit);
+    }
+
+    // --- ACCESS POINTS & COVERAGE MAP ---
+    getAccessPoints() {
+        return Array.isArray(this.data.accessPoints) && this.data.accessPoints.length
+            ? this.data.accessPoints
+            : DEFAULT_ACCESS_POINTS;
+    }
+
+    getMapConfig() {
+        return this.data.mapConfig || { ...DEFAULT_MAP_CONFIG };
+    }
+
+    saveAccessPointsConfig({ accessPoints, mapConfig }) {
+        if (Array.isArray(accessPoints) && accessPoints.length > 0) {
+            this.data.accessPoints = accessPoints.map((ap, i) => ({
+                id: String(ap.id || `ap-${i + 1}`).trim(),
+                name: String(ap.name || `AP-${i + 1}`).trim(),
+                port: String(ap.port || '').trim(),
+                ip: String(ap.ip || '').trim(),
+                mac: String(ap.mac || '').trim().toUpperCase(),
+                model: String(ap.model || 'UniFi U7-Pro').trim(),
+                rangeMeters: Math.max(5, Math.min(500, Number(ap.rangeMeters) || 35)),
+                range5GhzMeters: Math.max(5, Math.min(300, Number(ap.range5GhzMeters) || 22)),
+                channel2g: String(ap.channel2g || '').trim(),
+                channel5g: String(ap.channel5g || '').trim(),
+                x: Math.max(0, Number(ap.x) || 0),
+                y: Math.max(0, Number(ap.y) || 0)
+            }));
+        }
+        if (mapConfig && typeof mapConfig === 'object') {
+            this.data.mapConfig = {
+                widthMeters: Math.max(30, Math.min(1000, Number(mapConfig.widthMeters) || 120)),
+                heightMeters: Math.max(20, Math.min(1000, Number(mapConfig.heightMeters) || 80)),
+                environment: mapConfig.environment === 'outdoor' ? 'outdoor' : 'indoor'
+            };
+        }
+        this.save();
+        return {
+            accessPoints: this.getAccessPoints(),
+            mapConfig: this.getMapConfig()
+        };
     }
 
     // --- STATS ---

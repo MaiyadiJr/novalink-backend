@@ -255,6 +255,16 @@
                 </a>
             </li>
             <li>
+                <a href="#paystack" onclick="switchTab('paystack')">
+                    <i class="fa-solid fa-credit-card"></i> Paystack Monitor
+                </a>
+            </li>
+            <li>
+                <a href="#ap-map" onclick="switchTab('ap-map')">
+                    <i class="fa-solid fa-map-location-dot"></i> AP Users &amp; Map
+                </a>
+            </li>
+            <li>
                 <a href="#network" onclick="switchTab('network')">
                     <i class="fa-solid fa-wifi"></i> Network &amp; AP Setup
                 </a>
@@ -507,6 +517,7 @@
                         <thead>
                             <tr>
                                 <th>Voucher / User</th>
+                                <th>AP / Port</th>
                                 <th>IP Address</th>
                                 <th>MAC Address</th>
                                 <th>Session Uptime</th>
@@ -516,7 +527,7 @@
                             </tr>
                         </thead>
                         <tbody id="activeUsersBody">
-                            <tr><td colspan="7" class="text-center py-4 text-muted">Checking router sessions...</td></tr>
+                            <tr><td colspan="8" class="text-center py-4 text-muted">Checking router sessions...</td></tr>
                         </tbody>
                     </table>
                 </div>
@@ -620,6 +631,227 @@
                             </div>
                         </div>
                         <pre id="multiAreaScriptBox" class="bg-dark text-light p-3 rounded small mb-0" style="overflow-x: auto; font-size: 12px;"></pre>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 8. PAYSTACK LIVE MONITOR TAB -->
+        <section id="tab-paystack" class="tab-content d-none">
+            <div class="row g-3 mb-4">
+                <div class="col-sm-6 col-xl-3">
+                    <div class="card-custom kpi-card">
+                        <div>
+                            <div class="kpi-lbl">Paystack Successful</div>
+                            <div class="kpi-val text-success" id="psKpiSuccess">0</div>
+                        </div>
+                        <div class="kpi-icon bg-success-subtle text-success">
+                            <i class="fa-solid fa-circle-check"></i>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-xl-3">
+                    <div class="card-custom kpi-card">
+                        <div>
+                            <div class="kpi-lbl">Pending / Abandoned</div>
+                            <div class="kpi-val text-warning" id="psKpiPending">0</div>
+                        </div>
+                        <div class="kpi-icon bg-warning-subtle text-warning">
+                            <i class="fa-solid fa-hourglass-half"></i>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-xl-3">
+                    <div class="card-custom kpi-card">
+                        <div>
+                            <div class="kpi-lbl">Failed</div>
+                            <div class="kpi-val text-danger" id="psKpiFailed">0</div>
+                        </div>
+                        <div class="kpi-icon bg-danger-subtle text-danger">
+                            <i class="fa-solid fa-circle-xmark"></i>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-xl-3">
+                    <div class="card-custom kpi-card">
+                        <div>
+                            <div class="kpi-lbl">Webhooks Logged</div>
+                            <div class="kpi-val text-info" id="psKpiWebhooks">0</div>
+                        </div>
+                        <div class="kpi-icon bg-info-subtle text-info">
+                            <i class="fa-solid fa-satellite-dish"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card-custom p-4 mb-4">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div class="btn-group btn-group-sm" role="group" id="psFilterGroup">
+                        <button type="button" class="btn btn-primary" onclick="setPaystackView('all', this)">All</button>
+                        <button type="button" class="btn btn-outline-success" onclick="setPaystackView('success', this)">Successful</button>
+                        <button type="button" class="btn btn-outline-warning" onclick="setPaystackView('pending', this)">Pending / Abandoned</button>
+                        <button type="button" class="btn btn-outline-danger" onclick="setPaystackView('failed', this)">Failed</button>
+                        <button type="button" class="btn btn-outline-info" onclick="setPaystackView('webhooks', this)">Webhooks Log</button>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                        <input type="text" id="psSearchInput" class="form-control form-control-sm" style="width: 220px;" placeholder="Search reference, phone, voucher..." oninput="renderPaystackCurrentView()">
+                        <select id="psPerPageSelect" class="form-select form-select-sm" style="width: auto;" onchange="loadPaystackMonitor()">
+                            <option value="50" selected>Last 50</option>
+                            <option value="100">Last 100</option>
+                        </select>
+                        <button class="btn btn-primary btn-sm fw-bold" id="psRefreshBtn" onclick="loadPaystackMonitor()">
+                            <i class="fa-solid fa-arrows-rotate me-1"></i> Sync Live
+                        </button>
+                    </div>
+                </div>
+
+                <div id="psErrorBox" class="alert alert-danger d-none small mb-3"></div>
+
+                <!-- Paystack Transactions Table -->
+                <div class="table-responsive" id="psTxTableWrap">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Reference</th>
+                                <th>Date/Time</th>
+                                <th>Status</th>
+                                <th>Channel</th>
+                                <th>Amount</th>
+                                <th>Customer Phone</th>
+                                <th>Package</th>
+                                <th>Voucher</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="psTransactionsBody">
+                            <tr><td colspan="9" class="text-center py-4 text-muted">Loading live Paystack transactions...</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+
+                <!-- Paystack Webhooks Log Table -->
+                <div class="table-responsive d-none" id="psWebhooksWrap">
+                    <table class="table table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Received At</th>
+                                <th>Event</th>
+                                <th>Signature</th>
+                                <th>Status</th>
+                                <th>Reference</th>
+                                <th>Amount</th>
+                                <th>Phone</th>
+                                <th>Voucher Issued</th>
+                            </tr>
+                        </thead>
+                        <tbody id="psWebhooksBody">
+                            <tr><td colspan="8" class="text-center py-4 text-muted">No webhook events logged yet.</td></tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </section>
+
+        <!-- 9. AP USERS & COVERAGE MAP TAB -->
+        <section id="tab-ap-map" class="tab-content d-none">
+            <div class="card-custom p-3 mb-4">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2">
+                    <div>
+                        <span class="badge bg-primary-subtle text-primary border border-primary-subtle me-2" id="apTotalOnlineBadge">0 Active Users Online</span>
+                        <small class="text-secondary" id="apTelemetryTimeText">Waiting for RB5009 telemetry...</small>
+                    </div>
+                    <div class="d-flex flex-wrap gap-2 align-items-center">
+                        <select id="apEnvSelect" class="form-select form-select-sm" style="width: auto;" onchange="applyEnvironmentPreset()">
+                            <option value="indoor">Indoor (2.4G ~35m / 5G ~22m)</option>
+                            <option value="outdoor">Outdoor (2.4G ~80m / 5G ~50m)</option>
+                        </select>
+                        <div class="input-group input-group-sm" style="width: 170px;">
+                            <span class="input-group-text">Area (m)</span>
+                            <input type="number" id="mapWidthInput" class="form-control" value="120" min="30" max="1000" onchange="updateMapDimensions()">
+                            <span class="input-group-text">&times;</span>
+                            <input type="number" id="mapHeightInput" class="form-control" value="80" min="20" max="1000" onchange="updateMapDimensions()">
+                        </div>
+                        <button class="btn btn-outline-secondary btn-sm fw-bold" onclick="addNewApNode()">
+                            <i class="fa-solid fa-plus me-1"></i> Add AP
+                        </button>
+                        <button class="btn btn-outline-primary btn-sm fw-bold" id="refreshApMapBtn" onclick="refreshApMapLive()">
+                            <i class="fa-solid fa-arrows-rotate me-1"></i> Refresh Live Counts
+                        </button>
+                        <button class="btn btn-success btn-sm fw-bold" id="saveApMapBtn" onclick="saveApCoverageLayout()">
+                            <i class="fa-solid fa-floppy-disk me-1"></i> Save Map
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Per-AP Online Count Summary Cards -->
+            <div class="row g-3 mb-4" id="apSummaryCardsRow"></div>
+
+            <!-- Coverage Map SVG + Selected AP Inspector -->
+            <div class="row g-4">
+                <div class="col-lg-8">
+                    <div class="card-custom p-3">
+                        <div class="d-flex justify-content-between align-items-center mb-2">
+                            <h6 class="fw-bold mb-0"><i class="fa-solid fa-map-location-dot text-primary me-2"></i> Interactive Coverage Map &amp; Range (Drag APs to Match Layout)</h6>
+                            <div class="small text-secondary">
+                                <span class="me-3"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:rgba(56,189,248,0.35);border:1px solid #0284c7;"></span> 2.4 GHz Range</span>
+                                <span><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:rgba(34,197,94,0.28);border:1px dashed #16a34a;"></span> 5 GHz High-Speed</span>
+                            </div>
+                        </div>
+                        <div class="rounded overflow-hidden border" style="background: #0f172a;">
+                            <svg id="apCoverageSvg" viewBox="0 0 120 80" style="width: 100%; height: 420px; display: block; cursor: grab; touch-action: none;"></svg>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="col-lg-4">
+                    <div class="card-custom p-4 h-100">
+                        <h6 class="fw-bold mb-3"><i class="fa-solid fa-sliders text-primary me-2"></i> Selected Access Point Details</h6>
+                        <div id="apInspectorEmpty" class="text-secondary small">Click an AP on the map or cards to inspect its connected users and edit its position or range.</div>
+                        <div id="apInspectorForm" class="d-none">
+                            <div class="mb-2">
+                                <label class="form-label small fw-bold mb-1">AP Name / Location</label>
+                                <input type="text" id="editApName" class="form-control form-control-sm" oninput="updateSelectedApField('name', this.value)">
+                            </div>
+                            <div class="row g-2 mb-2">
+                                <div class="col-6">
+                                    <label class="form-label small fw-bold mb-1">RB5009 Port</label>
+                                    <input type="text" id="editApPort" class="form-control form-control-sm" placeholder="ether3" oninput="updateSelectedApField('port', this.value)">
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label small fw-bold mb-1">AP IP Address</label>
+                                    <input type="text" id="editApIp" class="form-control form-control-sm" placeholder="192.168.88.2" oninput="updateSelectedApField('ip', this.value)">
+                                </div>
+                            </div>
+                            <div class="row g-2 mb-2">
+                                <div class="col-6">
+                                    <label class="form-label small fw-bold mb-1">2.4G Range (m)</label>
+                                    <input type="number" id="editApRange" class="form-control form-control-sm" min="5" max="500" oninput="updateSelectedApField('rangeMeters', Number(this.value))">
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label small fw-bold mb-1">5G Range (m)</label>
+                                    <input type="number" id="editApRange5" class="form-control form-control-sm" min="5" max="300" oninput="updateSelectedApField('range5GhzMeters', Number(this.value))">
+                                </div>
+                            </div>
+                            <div class="row g-2 mb-3">
+                                <div class="col-6">
+                                    <label class="form-label small fw-bold mb-1">2.4G Ch</label>
+                                    <input type="text" id="editApCh2" class="form-control form-control-sm" oninput="updateSelectedApField('channel2g', this.value)">
+                                </div>
+                                <div class="col-6">
+                                    <label class="form-label small fw-bold mb-1">5G Ch</label>
+                                    <input type="text" id="editApCh5" class="form-control form-control-sm" oninput="updateSelectedApField('channel5g', this.value)">
+                                </div>
+                            </div>
+                            <div class="d-flex justify-content-between align-items-center mb-2">
+                                <strong class="small">Connected Users (<span id="selectedApUsersCount">0</span>)</strong>
+                                <button type="button" class="btn btn-outline-danger btn-sm py-0 px-2" onclick="deleteSelectedApNode()" title="Remove AP from map">
+                                    <i class="fa-solid fa-trash"></i>
+                                </button>
+                            </div>
+                            <div id="selectedApUsersList" class="border rounded p-2 bg-light small" style="max-height: 170px; overflow-y: auto;"></div>
+                        </div>
                     </div>
                 </div>
             </div>
@@ -749,6 +981,8 @@
                 'active-users': 'Live Hotspot Sessions',
                 'plans': 'Packages & Pricing Management',
                 'verifier': 'Paystack Payment Verifier',
+                'paystack': 'Paystack Live Monitor & Webhooks',
+                'ap-map': 'AP Online Users & Coverage Map',
                 'network': 'Network & Unified AP Setup'
             };
             document.getElementById('sectionTitle').innerText = titles[tabId] || 'Console';
@@ -762,6 +996,8 @@
             else if (currentTab === 'vouchers') loadVouchers();
             else if (currentTab === 'active-users') loadActiveUsers();
             else if (currentTab === 'plans') loadPlans();
+            else if (currentTab === 'paystack') loadPaystackMonitor();
+            else if (currentTab === 'ap-map') loadApCoverage();
             else if (currentTab === 'network') loadNetworkStatus();
         }
 
@@ -1027,19 +1263,20 @@
         // 4. ACTIVE USERS
         async function loadActiveUsers() {
             const tbody = document.getElementById('activeUsersBody');
-            tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-muted"><i class="fa-solid fa-spinner fa-spin me-2"></i> Fetching live sessions from router...</td></tr>';
+            tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-muted"><i class="fa-solid fa-spinner fa-spin me-2"></i> Fetching live sessions from router...</td></tr>';
             try {
                 const res = await fetch(`${API_BASE}/api/admin/active-users?pin=${adminPin}`);
                 const data = await res.json();
                 if (data.status && Array.isArray(data.users)) {
                     if (data.users.length === 0) {
-                        tbody.innerHTML = `<tr><td colspan="7" class="text-center py-4 text-muted">
+                        tbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-muted">
                             <i class="fa-solid fa-circle-check text-success me-1"></i> Router is online & connected. No active client devices connected right now.
                         </td></tr>`;
                         return;
                     }
                     tbody.innerHTML = data.users.map(u => {
                         const userVal = u.user || u.name || 'Unknown';
+                        const portVal = u.port || '—';
                         const addrVal = u.address || u.ip || 'N/A';
                         const macVal = u['mac-address'] || u.mac || 'N/A';
                         const uptimeVal = u.uptime || 'N/A';
@@ -1049,6 +1286,7 @@
                         return `
                             <tr>
                                 <td><span class="voucher-badge">${escapeHtml(userVal)}</span></td>
+                                <td><span class="badge bg-info-subtle text-info border border-info-subtle">${escapeHtml(portVal)}</span></td>
                                 <td><code>${escapeHtml(addrVal)}</code></td>
                                 <td><small class="text-secondary">${escapeHtml(macVal)}</small></td>
                                 <td><span class="badge bg-light text-dark border">${escapeHtml(uptimeVal)}</span></td>
@@ -1063,10 +1301,10 @@
                         `;
                     }).join('');
                 } else {
-                    tbody.innerHTML = '<tr><td colspan="7" class="text-center py-4 text-danger">Failed to fetch router sessions. Check router connection.</td></tr>';
+                    tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-danger">Failed to fetch router sessions. Check router connection.</td></tr>';
                 }
             } catch (e) {
-                tbody.innerHTML = `<tr><td colspan="7" class="text-center py-4 text-danger">Error: ${e.message}</td></tr>`;
+                tbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-danger">Error: ${e.message}</td></tr>`;
             }
         }
 
@@ -1443,6 +1681,505 @@
             const text = document.getElementById('multiAreaScriptBox')?.textContent || '';
             navigator.clipboard.writeText(text);
             alert('Multi-area MikroTik sync scheduler command copied!');
+        }
+
+        // 8. PAYSTACK LIVE MONITOR
+        let psAllTransactions = [];
+        let psAllWebhooks = [];
+        let psCurrentView = 'all';
+
+        function setPaystackView(view, btnEl) {
+            psCurrentView = view;
+            if (btnEl && btnEl.parentElement) {
+                btnEl.parentElement.querySelectorAll('button').forEach(b => {
+                    b.classList.remove('btn-primary', 'btn-success', 'btn-warning', 'btn-danger', 'btn-info', 'text-white');
+                    if (b.textContent.includes('All')) b.classList.add('btn-outline-primary');
+                });
+                btnEl.classList.remove('btn-outline-primary', 'btn-outline-success', 'btn-outline-warning', 'btn-outline-danger', 'btn-outline-info');
+                const clsMap = {
+                    all: 'btn-primary',
+                    success: 'btn-success',
+                    pending: 'btn-warning',
+                    failed: 'btn-danger',
+                    webhooks: 'btn-info text-white'
+                };
+                (clsMap[view] || 'btn-primary').split(' ').forEach(c => btnEl.classList.add(c));
+            }
+            renderPaystackCurrentView();
+        }
+
+        async function loadPaystackMonitor() {
+            const btn = document.getElementById('psRefreshBtn');
+            const errBox = document.getElementById('psErrorBox');
+            const perPage = document.getElementById('psPerPageSelect')?.value || 50;
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Syncing...';
+            }
+            if (errBox) errBox.classList.add('d-none');
+
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/paystack-monitor?pin=${encodeURIComponent(adminPin)}&perPage=${encodeURIComponent(perPage)}`);
+                const data = await res.json();
+                psAllWebhooks = Array.isArray(data.webhooks) ? data.webhooks : [];
+
+                if (data.status) {
+                    psAllTransactions = Array.isArray(data.transactions) ? data.transactions : [];
+                    const c = data.counts || {};
+                    document.getElementById('psKpiSuccess').innerText = c.success ?? 0;
+                    document.getElementById('psKpiPending').innerText = c.pending ?? 0;
+                    document.getElementById('psKpiFailed').innerText = c.failed ?? 0;
+                    document.getElementById('psKpiWebhooks').innerText = c.webhooks ?? psAllWebhooks.length;
+                } else {
+                    psAllTransactions = [];
+                    document.getElementById('psKpiWebhooks').innerText = psAllWebhooks.length;
+                    if (errBox) {
+                        errBox.textContent = data.error || 'Failed to fetch from Paystack API.';
+                        errBox.classList.remove('d-none');
+                    }
+                }
+                renderPaystackCurrentView();
+            } catch (e) {
+                if (errBox) {
+                    errBox.textContent = 'Connection error: ' + e.message;
+                    errBox.classList.remove('d-none');
+                }
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fa-solid fa-arrows-rotate me-1"></i> Sync Live';
+                }
+            }
+        }
+
+        function renderPaystackCurrentView() {
+            const txWrap = document.getElementById('psTxTableWrap');
+            const whWrap = document.getElementById('psWebhooksWrap');
+            const q = (document.getElementById('psSearchInput')?.value || '').toLowerCase().trim();
+
+            if (psCurrentView === 'webhooks') {
+                txWrap.classList.add('d-none');
+                whWrap.classList.remove('d-none');
+                const whList = q ? psAllWebhooks.filter(w =>
+                    (w.reference && w.reference.toLowerCase().includes(q)) ||
+                    (w.event && w.event.toLowerCase().includes(q)) ||
+                    (w.phone && w.phone.toLowerCase().includes(q)) ||
+                    (w.voucher && w.voucher.toLowerCase().includes(q))
+                ) : psAllWebhooks;
+
+                const tbody = document.getElementById('psWebhooksBody');
+                if (!whList.length) {
+                    tbody.innerHTML = '<tr><td colspan="8" class="text-center py-4 text-muted">No webhook events matched.</td></tr>';
+                    return;
+                }
+                tbody.innerHTML = whList.map(w => `
+                    <tr>
+                        <td class="small text-secondary">${w.receivedAt ? new Date(w.receivedAt).toLocaleString() : '—'}</td>
+                        <td><code>${escapeHtml(w.event || 'unknown')}</code></td>
+                        <td><span class="badge ${w.verified ? 'bg-success-subtle text-success border border-success-subtle' : 'bg-danger-subtle text-danger border border-danger-subtle'}">${w.verified ? 'Verified' : 'Rejected'}</span></td>
+                        <td><span class="badge ${w.status === 'success' ? 'bg-success' : 'bg-secondary'}">${escapeHtml(w.status || 'received')}</span></td>
+                        <td><small class="font-monospace">${escapeHtml(w.reference || '—')}</small></td>
+                        <td class="fw-bold">₦${Number(w.amount || 0).toLocaleString()}</td>
+                        <td>${escapeHtml(w.phone || '—')}</td>
+                        <td>${w.voucher ? `<span class="voucher-badge">${escapeHtml(w.voucher)}</span>` : '<span class="text-muted small">—</span>'}</td>
+                    </tr>
+                `).join('');
+                return;
+            }
+
+            whWrap.classList.add('d-none');
+            txWrap.classList.remove('d-none');
+
+            let list = [...psAllTransactions];
+            if (psCurrentView === 'success') {
+                list = list.filter(t => t.status === 'success');
+            } else if (psCurrentView === 'pending') {
+                list = list.filter(t => ['pending', 'ongoing', 'abandoned', 'queued', 'processing'].includes(t.status));
+            } else if (psCurrentView === 'failed') {
+                list = list.filter(t => t.status === 'failed');
+            }
+
+            if (q) {
+                list = list.filter(t =>
+                    (t.reference && t.reference.toLowerCase().includes(q)) ||
+                    (t.phone && t.phone.toLowerCase().includes(q)) ||
+                    (t.voucher && t.voucher.toLowerCase().includes(q)) ||
+                    (t.package && t.package.toLowerCase().includes(q))
+                );
+            }
+
+            const tbody = document.getElementById('psTransactionsBody');
+            if (!list.length) {
+                tbody.innerHTML = '<tr><td colspan="9" class="text-center py-4 text-muted">No Paystack transactions found for this filter.</td></tr>';
+                return;
+            }
+
+            tbody.innerHTML = list.map(t => {
+                let badgeCls = 'bg-secondary';
+                if (t.status === 'success') badgeCls = 'bg-success';
+                else if (['pending', 'ongoing', 'abandoned', 'queued', 'processing'].includes(t.status)) badgeCls = 'bg-warning text-dark';
+                else if (t.status === 'failed') badgeCls = 'bg-danger';
+
+                const dt = t.paid_at || t.created_at;
+                const actionHtml = t.voucher
+                    ? `<button class="btn btn-outline-secondary btn-sm" data-code="${escapeHtml(t.voucher)}" onclick="copyToClipboard(this.dataset.code)" title="Copy Voucher"><i class="fa-regular fa-copy"></i></button>`
+                    : (t.status === 'success'
+                        ? `<button class="btn btn-primary btn-sm fw-bold" data-ref="${escapeHtml(t.reference)}" onclick="reconcilePaystackRef(this.dataset.ref, this)"><i class="fa-solid fa-bolt me-1"></i> Issue Voucher</button>`
+                        : `<small class="text-muted">${escapeHtml(t.gateway_response || t.status)}</small>`);
+
+                return `
+                    <tr>
+                        <td><small class="font-monospace">${escapeHtml(t.reference)}</small></td>
+                        <td class="small text-secondary">${dt ? new Date(dt).toLocaleString() : '—'}</td>
+                        <td><span class="badge ${badgeCls}">${escapeHtml(t.status)}</span></td>
+                        <td><span class="badge bg-light text-dark border">${escapeHtml(t.channel || 'card')}</span></td>
+                        <td class="fw-bold">₦${Number(t.amount || 0).toLocaleString()}</td>
+                        <td>${escapeHtml(t.phone || '—')}</td>
+                        <td><span class="small">${escapeHtml(t.package || '—')}</span></td>
+                        <td>${t.voucher ? `<span class="voucher-badge">${escapeHtml(t.voucher)}</span>` : '<span class="text-muted small">Not issued</span>'}</td>
+                        <td>${actionHtml}</td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        async function reconcilePaystackRef(ref, btnEl) {
+            if (!ref) return;
+            if (btnEl) {
+                btnEl.disabled = true;
+                btnEl.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>';
+            }
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/verify-payment`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pin: adminPin, reference: ref })
+                });
+                const data = await res.json();
+                if (data.status && data.voucher) {
+                    alert(`Voucher issued & queued for ${ref}: ${data.voucher}`);
+                    await loadPaystackMonitor();
+                    loadTransactions();
+                } else {
+                    alert(data.error || 'Could not reconcile transaction.');
+                }
+            } catch (e) {
+                alert(e.message);
+            }
+        }
+
+        // 9. AP USERS & COVERAGE MAP
+        let apCoverageList = [];
+        let apMapConfig = { widthMeters: 120, heightMeters: 80, environment: 'indoor' };
+        let selectedApId = null;
+        let draggingApId = null;
+
+        async function loadApCoverage() {
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/ap-coverage?pin=${encodeURIComponent(adminPin)}`);
+                const data = await res.json();
+                if (!data.status) return;
+
+                apCoverageList = Array.isArray(data.accessPoints) ? data.accessPoints : [];
+                apMapConfig = data.mapConfig || { widthMeters: 120, heightMeters: 80, environment: 'indoor' };
+
+                document.getElementById('apTotalOnlineBadge').innerText = `${data.totalActiveUsers || 0} Active Users Online`;
+                document.getElementById('apTelemetryTimeText').innerText = data.lastTelemetryAt
+                    ? `Last RB5009 update: ${new Date(data.lastTelemetryAt).toLocaleTimeString()}`
+                    : 'Waiting for RB5009 15s telemetry cycle (click Refresh Live Counts)...';
+
+                document.getElementById('apEnvSelect').value = apMapConfig.environment || 'indoor';
+                document.getElementById('mapWidthInput').value = apMapConfig.widthMeters || 120;
+                document.getElementById('mapHeightInput').value = apMapConfig.heightMeters || 80;
+
+                if (!selectedApId && apCoverageList.length > 0) {
+                    selectedApId = apCoverageList[0].id;
+                }
+
+                renderApCoverageCards();
+                renderApCoverageSvg();
+                renderSelectedApInspector();
+            } catch (e) {
+                console.error(e);
+            }
+        }
+
+        async function refreshApMapLive() {
+            const btn = document.getElementById('refreshApMapBtn');
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Querying RB5009...';
+            try {
+                await fetch(`${API_BASE}/api/admin/refresh-ap-map`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ pin: adminPin })
+                });
+                setTimeout(async () => {
+                    await loadApCoverage();
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fa-solid fa-arrows-rotate me-1"></i> Refresh Live Counts';
+                }, 6500);
+            } catch (e) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-arrows-rotate me-1"></i> Refresh Live Counts';
+            }
+        }
+
+        function renderApCoverageCards() {
+            const row = document.getElementById('apSummaryCardsRow');
+            if (!row) return;
+            row.innerHTML = apCoverageList.map(ap => {
+                const isSel = ap.id === selectedApId;
+                const linkBadge = ap.online === true
+                    ? '<span class="badge bg-success">LINK UP</span>'
+                    : (ap.online === false ? '<span class="badge bg-danger">LINK DOWN</span>' : '<span class="badge bg-secondary">WAITING</span>');
+                return `
+                    <div class="col-md-4">
+                        <div class="card-custom p-3 h-100 ${isSel ? 'border-primary shadow-sm' : ''}" style="cursor:pointer; ${isSel ? 'border-width:2px;' : ''}" data-apid="${escapeHtml(ap.id)}" onclick="selectApForEdit(this.dataset.apid)">
+                            <div class="d-flex justify-content-between align-items-start mb-2">
+                                <div>
+                                    <h6 class="fw-bold mb-0">${escapeHtml(ap.name)}</h6>
+                                    <small class="text-secondary"><code>${escapeHtml(ap.ip || '—')}</code> • Port: <code>${escapeHtml(ap.port || '—')}</code></small>
+                                </div>
+                                ${linkBadge}
+                            </div>
+                            <div class="d-flex justify-content-between align-items-center mt-2 pt-2 border-top">
+                                <span class="badge bg-primary rounded-pill fs-6 px-3"><i class="fa-solid fa-users me-1"></i> ${ap.userCount || 0} Online</span>
+                                <small class="text-muted">Range: <strong>${ap.rangeMeters || 35}m</strong> (5G: ${ap.range5GhzMeters || 22}m)</small>
+                            </div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+        }
+
+        function renderApCoverageSvg() {
+            const svg = document.getElementById('apCoverageSvg');
+            if (!svg) return;
+            const w = Math.max(30, Number(apMapConfig.widthMeters) || 120);
+            const h = Math.max(20, Number(apMapConfig.heightMeters) || 80);
+            svg.setAttribute('viewBox', `0 0 ${w} ${h}`);
+
+            let gridLines = '';
+            for (let gx = 10; gx < w; gx += 10) {
+                gridLines += `<line x1="${gx}" y1="0" x2="${gx}" y2="${h}" stroke="#1e293b" stroke-width="0.25" />`;
+                gridLines += `<text x="${gx + 0.6}" y="2.8" fill="#475569" font-size="2.2">${gx}m</text>`;
+            }
+            for (let gy = 10; gy < h; gy += 10) {
+                gridLines += `<line x1="0" y1="${gy}" x2="${w}" y2="${gy}" stroke="#1e293b" stroke-width="0.25" />`;
+                gridLines += `<text x="0.8" y="${gy - 0.6}" fill="#475569" font-size="2.2">${gy}m</text>`;
+            }
+
+            const scaleBar = `<g transform="translate(3, ${h - 4})">
+                <line x1="0" y1="0" x2="10" y2="0" stroke="#94a3b8" stroke-width="0.5"/>
+                <line x1="0" y1="-0.8" x2="0" y2="0.8" stroke="#94a3b8" stroke-width="0.5"/>
+                <line x1="10" y1="-0.8" x2="10" y2="0.8" stroke="#94a3b8" stroke-width="0.5"/>
+                <text x="0" y="-1.3" fill="#94a3b8" font-size="2.2">10 meters</text>
+            </g>`;
+
+            const nodes = apCoverageList.map(ap => {
+                const x = Number(ap.x) || 20;
+                const y = Number(ap.y) || 20;
+                const r2 = Math.max(5, Number(ap.rangeMeters) || 35);
+                const r5 = Math.max(5, Number(ap.range5GhzMeters) || 22);
+                const isSel = ap.id === selectedApId;
+                const cnt = ap.userCount || 0;
+                const pinFill = ap.online === false ? '#ef4444' : (isSel ? '#f59e0b' : '#38bdf8');
+                return `
+                    <g class="ap-node" data-apid="${escapeHtml(ap.id)}" style="cursor:grab;">
+                        <circle cx="${x}" cy="${y}" r="${r2}" fill="rgba(56,189,248,0.14)" stroke="rgba(56,189,248,0.55)" stroke-width="0.35" />
+                        <circle cx="${x}" cy="${y}" r="${r5}" fill="rgba(34,197,94,0.12)" stroke="rgba(34,197,94,0.65)" stroke-dasharray="1.4 1" stroke-width="0.35" />
+                        <circle cx="${x}" cy="${y}" r="${isSel ? 2.5 : 2.1}" fill="${pinFill}" stroke="#ffffff" stroke-width="0.45" />
+                        <rect x="${x + 2.4}" y="${y - 3.6}" width="5.2" height="3.6" rx="1.6" fill="#0f172a" stroke="${pinFill}" stroke-width="0.35" />
+                        <text x="${x + 5.0}" y="${y - 1.1}" text-anchor="middle" fill="#ffffff" font-size="2.3" font-weight="bold">${cnt}</text>
+                        <text x="${x}" y="${y + 4.8}" text-anchor="middle" fill="#f8fafc" font-size="2.5" font-weight="bold">${escapeHtml(ap.name)}</text>
+                        <text x="${x}" y="${y + 7.4}" text-anchor="middle" fill="#94a3b8" font-size="2.0">${escapeHtml(ap.port || '')} (${r2}m)</text>
+                    </g>
+                `;
+            }).join('');
+
+            svg.innerHTML = gridLines + nodes + scaleBar;
+        }
+
+        // Pointer drag handlers on SVG
+        (function bindApSvgDrag() {
+            const svg = document.getElementById('apCoverageSvg');
+            if (!svg) return;
+
+            function toSvgMeters(evt) {
+                const pt = svg.createSVGPoint();
+                pt.x = evt.clientX;
+                pt.y = evt.clientY;
+                return pt.matrixTransform(svg.getScreenCTM().inverse());
+            }
+
+            svg.addEventListener('pointerdown', (e) => {
+                const node = e.target.closest('.ap-node');
+                if (!node) return;
+                const apId = node.getAttribute('data-apid');
+                draggingApId = apId;
+                selectApForEdit(apId);
+                svg.style.cursor = 'grabbing';
+                svg.setPointerCapture(e.pointerId);
+            });
+
+            svg.addEventListener('pointermove', (e) => {
+                if (!draggingApId) return;
+                const ap = apCoverageList.find(a => a.id === draggingApId);
+                if (!ap) return;
+                const loc = toSvgMeters(e);
+                const w = Number(apMapConfig.widthMeters) || 120;
+                const h = Number(apMapConfig.heightMeters) || 80;
+                ap.x = Math.round(Math.max(2, Math.min(w - 2, loc.x)) * 10) / 10;
+                ap.y = Math.round(Math.max(2, Math.min(h - 2, loc.y)) * 10) / 10;
+                renderApCoverageSvg();
+            });
+
+            const stopDrag = () => {
+                draggingApId = null;
+                svg.style.cursor = 'grab';
+            };
+            svg.addEventListener('pointerup', stopDrag);
+            svg.addEventListener('pointercancel', stopDrag);
+        })();
+
+        function selectApForEdit(apId) {
+            selectedApId = apId;
+            renderApCoverageCards();
+            renderApCoverageSvg();
+            renderSelectedApInspector();
+        }
+
+        function renderSelectedApInspector() {
+            const ap = apCoverageList.find(a => a.id === selectedApId);
+            const empty = document.getElementById('apInspectorEmpty');
+            const form = document.getElementById('apInspectorForm');
+            if (!ap) {
+                empty.classList.remove('d-none');
+                form.classList.add('d-none');
+                return;
+            }
+            empty.classList.add('d-none');
+            form.classList.remove('d-none');
+
+            document.getElementById('editApName').value = ap.name || '';
+            document.getElementById('editApPort').value = ap.port || '';
+            document.getElementById('editApIp').value = ap.ip || '';
+            document.getElementById('editApRange').value = ap.rangeMeters || 35;
+            document.getElementById('editApRange5').value = ap.range5GhzMeters || 22;
+            document.getElementById('editApCh2').value = ap.channel2g || '';
+            document.getElementById('editApCh5').value = ap.channel5g || '';
+
+            const users = Array.isArray(ap.users) ? ap.users : [];
+            document.getElementById('selectedApUsersCount').innerText = users.length;
+            const listEl = document.getElementById('selectedApUsersList');
+            if (users.length === 0) {
+                listEl.innerHTML = '<div class="text-muted text-center py-2">No active users currently on this AP port.</div>';
+            } else {
+                listEl.innerHTML = users.map(u => `
+                    <div class="d-flex justify-content-between align-items-center border-bottom py-1">
+                        <div>
+                            <span class="voucher-badge">${escapeHtml(u.user || 'User')}</span>
+                            <div class="text-muted" style="font-size:11px;">${escapeHtml(u.address || '')} • ${escapeHtml(u['mac-address'] || '')}</div>
+                        </div>
+                        <div class="text-end" style="font-size:11px;">
+                            <div>${escapeHtml(u.uptime || '')}</div>
+                            <span class="text-primary">${formatBytes(u['bytes-out'] || 0)}</span>
+                        </div>
+                    </div>
+                `).join('');
+            }
+        }
+
+        function updateSelectedApField(field, val) {
+            const ap = apCoverageList.find(a => a.id === selectedApId);
+            if (!ap) return;
+            ap[field] = val;
+            renderApCoverageCards();
+            renderApCoverageSvg();
+        }
+
+        function updateMapDimensions() {
+            apMapConfig.widthMeters = Math.max(30, Number(document.getElementById('mapWidthInput').value) || 120);
+            apMapConfig.heightMeters = Math.max(20, Number(document.getElementById('mapHeightInput').value) || 80);
+            renderApCoverageSvg();
+        }
+
+        function applyEnvironmentPreset() {
+            const env = document.getElementById('apEnvSelect').value;
+            apMapConfig.environment = env;
+            const r2 = env === 'outdoor' ? 80 : 35;
+            const r5 = env === 'outdoor' ? 50 : 22;
+            apCoverageList.forEach(ap => {
+                ap.rangeMeters = r2;
+                ap.range5GhzMeters = r5;
+            });
+            renderApCoverageCards();
+            renderApCoverageSvg();
+            renderSelectedApInspector();
+        }
+
+        function addNewApNode() {
+            const idx = apCoverageList.length + 1;
+            const newAp = {
+                id: `ap-${Date.now()}`,
+                name: `AP-${idx}`,
+                port: `ether${Math.min(8, idx + 2)}`,
+                ip: `192.168.88.${idx + 1}`,
+                mac: '',
+                model: 'UniFi U7-Pro',
+                rangeMeters: apMapConfig.environment === 'outdoor' ? 80 : 35,
+                range5GhzMeters: apMapConfig.environment === 'outdoor' ? 50 : 22,
+                channel2g: '1',
+                channel5g: '36',
+                x: Math.round((apMapConfig.widthMeters || 120) / 2),
+                y: Math.round((apMapConfig.heightMeters || 80) / 2),
+                userCount: 0,
+                users: []
+            };
+            apCoverageList.push(newAp);
+            selectApForEdit(newAp.id);
+        }
+
+        function deleteSelectedApNode() {
+            if (!selectedApId || apCoverageList.length <= 1) {
+                alert('Keep at least one Access Point on the map.');
+                return;
+            }
+            if (!confirm('Remove this Access Point from the coverage map?')) return;
+            apCoverageList = apCoverageList.filter(a => a.id !== selectedApId);
+            selectedApId = apCoverageList[0]?.id || null;
+            renderApCoverageCards();
+            renderApCoverageSvg();
+            renderSelectedApInspector();
+        }
+
+        async function saveApCoverageLayout() {
+            const btn = document.getElementById('saveApMapBtn');
+            btn.disabled = true;
+            btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin me-1"></i> Saving...';
+            try {
+                const res = await fetch(`${API_BASE}/api/admin/ap-coverage/save`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        pin: adminPin,
+                        accessPoints: apCoverageList,
+                        mapConfig: apMapConfig
+                    })
+                });
+                const data = await res.json();
+                if (data.status) {
+                    alert('AP positions, names, and coverage ranges saved!');
+                } else {
+                    alert('Failed to save: ' + (data.error || 'Unknown error'));
+                }
+            } catch (e) {
+                alert(e.message);
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="fa-solid fa-floppy-disk me-1"></i> Save Map';
+            }
         }
 
         // Utilities

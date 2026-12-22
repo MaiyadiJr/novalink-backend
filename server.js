@@ -51,9 +51,20 @@ const voucherStore = new Map();
 // Per-router pull sync queues so multiple routers / areas each receive all active vouchers and commands
 const routerQueues = new Map();
 
-// Router Heartbeat Cache (CGNAT Bypass)
+// Router Heartbeat & Per-AP Telemetry Cache (CGNAT Bypass)
 let latestRouterActiveUsers = [];
 let lastRouterHeartbeat = 0;
+let latestPortStates = {};
+let lastApTelemetryAt = 0;
+
+function buildApTelemetryCommand(pin) {
+    return [
+        `:local t "";`,
+        `:foreach a in=[/ip hotspot active find] do={ :local m [/ip hotspot active get $a mac-address]; :local p ""; :do { :set p [/interface bridge host get [find where mac-address=$m bridge="bridge-hotspot"] on-interface] } on-error={}; :set t ($t . "ACT|" . [/ip hotspot active get $a user] . "|" . [/ip hotspot active get $a address] . "|" . $m . "|" . [/ip hotspot active get $a uptime] . "|" . [/ip hotspot active get $a bytes-out] . "|" . [/ip hotspot active get $a bytes-in] . "|" . $p . "\\n"); };`,
+        `:foreach e in=[/interface ethernet find] do={ :set t ($t . "ETH|" . [/interface ethernet get $e name] . "|" . [/interface ethernet get $e running] . "\\n"); };`,
+        `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/api/router/ap-telemetry?pin=${pin}" http-method=post http-data=$t check-certificate=no output=none } on-error={};`
+    ].join(' ');
+}
 
 // MikroTik Profile Map to ensure exact match with RouterOS profiles
 const PROFILE_MAP = {
@@ -584,23 +595,49 @@ app.get('/api/payment-callback', async (req, res) => {
 // -------------------------------------------------------------------
 app.post('/webhook/paystack', async (req, res) => {
     try {
+        const event = req.body || {};
+        const d = event.data || {};
         // Validate Paystack HMAC Signature
-        const hash = crypto
-            .createHmac('sha512', CONFIG.PAYSTACK_SECRET_KEY)
-            .update(req.rawBody)
-            .digest('hex');
+        const hash = req.rawBody && CONFIG.PAYSTACK_SECRET_KEY
+            ? crypto.createHmac('sha512', CONFIG.PAYSTACK_SECRET_KEY).update(req.rawBody).digest('hex')
+            : '';
 
-        if (hash !== req.headers['x-paystack-signature']) {
+        if (!hash || hash !== req.headers['x-paystack-signature']) {
             console.warn('Unauthorized Paystack Webhook attempt!');
+            store.addWebhookLog({
+                event: event.event || 'unknown',
+                verified: false,
+                status: 'rejected',
+                reference: d.reference || '',
+                amount: (Number(d.amount) || 0) / 100,
+                channel: d.channel || '',
+                phone: d.metadata?.phone || d.customer?.phone || '',
+                voucher: '',
+                note: 'Invalid or missing x-paystack-signature'
+            });
             return res.status(401).send('Invalid signature');
         }
 
-        const event = req.body;
-
+        let provisionedVoucher = '';
+        let phone = d.metadata?.phone || d.customer?.phone || '';
         if (event.event === 'charge.success') {
-            const provisioned = provisionVoucherFromPaystackData(event.data);
-            console.log(`Webhook confirmed ref: ${event.data.reference}, Voucher: ${provisioned.voucher}, Phone: ${provisioned.phone}`);
+            const provisioned = provisionVoucherFromPaystackData(d);
+            provisionedVoucher = provisioned.voucher || '';
+            phone = provisioned.phone || phone;
+            console.log(`Webhook confirmed ref: ${d.reference}, Voucher: ${provisionedVoucher}, Phone: ${phone}`);
         }
+
+        store.addWebhookLog({
+            event: event.event || 'unknown',
+            verified: true,
+            status: d.status || (event.event === 'charge.success' ? 'success' : 'received'),
+            reference: d.reference || '',
+            amount: (Number(d.amount) || 0) / 100,
+            channel: d.channel || '',
+            phone: phone,
+            package: d.metadata?.package || '',
+            voucher: provisionedVoucher
+        });
 
         res.sendStatus(200);
     } catch (error) {
@@ -762,6 +799,203 @@ app.post('/api/admin/run-network-diag', requireAdmin, (req, res) => {
         `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/api/router/diag?pin=${pin}" http-method=post http-data=$d check-certificate=no output=none } on-error={};`
     ].join(' ');
     queueCommandForAllRouters(diagCmd);
+    res.json({ status: true, queued: true });
+});
+
+// Router: Per-AP Live Telemetry (Active users + Bridge port + Ethernet link states)
+app.post('/api/router/ap-telemetry', express.text({ type: '*/*', limit: '1mb' }), (req, res) => {
+    const pin = req.query.pin;
+    if (pin !== CONFIG.ADMIN_PIN) {
+        return res.status(401).send('Unauthorized');
+    }
+
+    const users = [];
+    const ports = {};
+
+    if (typeof req.body === 'string') {
+        const lines = req.body.split(/\r?\n/);
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            const parts = line.split('|');
+            if (parts[0] === 'ACT' && parts.length >= 8) {
+                users.push({
+                    user: parts[1] || 'Unknown',
+                    address: parts[2] || '',
+                    'mac-address': (parts[3] || '').toUpperCase(),
+                    uptime: parts[4] || '',
+                    'bytes-out': Number(parts[5]) || 0,
+                    'bytes-in': Number(parts[6]) || 0,
+                    port: parts[7] || ''
+                });
+            } else if (parts[0] === 'ETH' && parts.length >= 3) {
+                ports[parts[1]] = {
+                    running: parts[2] === 'true'
+                };
+            }
+        }
+    } else if (req.body && typeof req.body === 'object') {
+        if (Array.isArray(req.body.users)) {
+            req.body.users.forEach(u => users.push(u));
+        }
+        if (req.body.ports && typeof req.body.ports === 'object') {
+            Object.assign(ports, req.body.ports);
+        }
+    }
+
+    latestRouterActiveUsers = users;
+    lastRouterHeartbeat = Date.now();
+    latestPortStates = ports;
+    lastApTelemetryAt = Date.now();
+
+    res.json({ status: true, users: users.length, ports: Object.keys(ports).length });
+});
+
+// Admin: Live Paystack Monitor (Transactions: success, pending/abandoned, failed + Webhooks)
+app.get('/api/admin/paystack-monitor', requireAdmin, async (req, res) => {
+    const perPage = Math.min(100, Math.max(10, parseInt(req.query.perPage, 10) || 50));
+    const statusFilter = (req.query.status || 'all').toString().trim().toLowerCase();
+    const search = (req.query.search || '').toString().trim().toLowerCase();
+    const webhookLogs = store.getWebhookLogs(100);
+
+    if (!CONFIG.PAYSTACK_SECRET_KEY) {
+        return res.status(400).json({
+            status: false,
+            error: 'PAYSTACK_SECRET_KEY is not configured on the server.',
+            webhooks: webhookLogs
+        });
+    }
+
+    try {
+        const params = { perPage };
+        if (['success', 'failed', 'abandoned'].includes(statusFilter)) {
+            params.status = statusFilter;
+        }
+
+        const psRes = await axios.get('https://api.paystack.co/transaction', {
+            headers: { Authorization: `Bearer ${CONFIG.PAYSTACK_SECRET_KEY}` },
+            params,
+            timeout: 10000
+        });
+
+        const rawList = Array.isArray(psRes.data?.data) ? psRes.data.data : [];
+        const localTxs = store.getTransactions();
+        const localByRef = new Map(localTxs.map(t => [t.reference, t]));
+
+        const mapped = rawList.map(tx => {
+            const local = localByRef.get(tx.reference);
+            const psStatus = String(tx.status || '').toLowerCase();
+            return {
+                id: tx.id,
+                reference: tx.reference,
+                status: psStatus,
+                amount: (Number(tx.amount) || 0) / 100,
+                currency: tx.currency || 'NGN',
+                channel: tx.channel || 'card',
+                gateway_response: tx.gateway_response || '',
+                paid_at: tx.paid_at || null,
+                created_at: tx.created_at || null,
+                phone: tx.metadata?.phone || tx.customer?.phone || local?.customer_phone || '',
+                customer_name: tx.metadata?.name || tx.customer?.first_name || local?.customer_name || '',
+                customer_email: tx.customer?.email || '',
+                package: tx.metadata?.package || local?.package || local?.profile || '',
+                voucher: local?.voucher || '',
+                reconciled: Boolean(local && local.voucher)
+            };
+        });
+
+        let filtered = mapped;
+        if (statusFilter === 'pending') {
+            filtered = filtered.filter(t => ['pending', 'ongoing', 'abandoned', 'queued', 'processing'].includes(t.status));
+        } else if (statusFilter !== 'all' && !['success', 'failed', 'abandoned'].includes(statusFilter)) {
+            filtered = filtered.filter(t => t.status === statusFilter);
+        }
+
+        if (search) {
+            filtered = filtered.filter(t =>
+                (t.reference && t.reference.toLowerCase().includes(search)) ||
+                (t.phone && t.phone.toLowerCase().includes(search)) ||
+                (t.voucher && t.voucher.toLowerCase().includes(search)) ||
+                (t.customer_email && t.customer_email.toLowerCase().includes(search)) ||
+                (t.package && t.package.toLowerCase().includes(search))
+            );
+        }
+
+        const counts = {
+            totalFetched: mapped.length,
+            success: mapped.filter(t => t.status === 'success').length,
+            pending: mapped.filter(t => ['pending', 'ongoing', 'abandoned', 'queued', 'processing'].includes(t.status)).length,
+            failed: mapped.filter(t => t.status === 'failed').length,
+            unreconciledSuccess: mapped.filter(t => t.status === 'success' && !t.reconciled).length,
+            webhooks: webhookLogs.length
+        };
+
+        res.json({
+            status: true,
+            counts,
+            transactions: filtered,
+            webhooks: webhookLogs
+        });
+    } catch (error) {
+        console.error('Paystack Monitor API Error:', error.response?.data || error.message);
+        res.status(502).json({
+            status: false,
+            error: error.response?.data?.message || error.message || 'Failed to query Paystack API',
+            webhooks: webhookLogs
+        });
+    }
+});
+
+// Admin: Per-AP Users & Coverage Map
+app.get('/api/admin/ap-coverage', requireAdmin, (req, res) => {
+    const aps = store.getAccessPoints();
+    const mapConfig = store.getMapConfig();
+    const activeUsers = Array.isArray(latestRouterActiveUsers) ? latestRouterActiveUsers : [];
+
+    const byPort = {};
+    const unassignedUsers = [];
+    const configuredPorts = new Set(aps.map(a => a.port).filter(Boolean));
+
+    for (const u of activeUsers) {
+        const port = u.port || '';
+        if (port && configuredPorts.has(port)) {
+            if (!byPort[port]) byPort[port] = [];
+            byPort[port].push(u);
+        } else {
+            unassignedUsers.push(u);
+        }
+    }
+
+    const enrichedAps = aps.map(ap => {
+        const users = byPort[ap.port] || [];
+        const portInfo = latestPortStates[ap.port];
+        return {
+            ...ap,
+            online: portInfo ? Boolean(portInfo.running) : null,
+            userCount: users.length,
+            users
+        };
+    });
+
+    res.json({
+        status: true,
+        routerOnline: Date.now() - lastRouterHeartbeat < 45000,
+        lastTelemetryAt: lastApTelemetryAt ? new Date(lastApTelemetryAt).toISOString() : null,
+        totalActiveUsers: activeUsers.length,
+        accessPoints: enrichedAps,
+        unassignedUsers,
+        mapConfig
+    });
+});
+
+app.post('/api/admin/ap-coverage/save', requireAdmin, (req, res) => {
+    const { accessPoints, mapConfig } = req.body || {};
+    const saved = store.saveAccessPointsConfig({ accessPoints, mapConfig });
+    res.json({ status: true, ...saved });
+});
+
+app.post('/api/admin/refresh-ap-map', requireAdmin, (req, res) => {
+    queueCommandForAllRouters(buildApTelemetryCommand(CONFIG.ADMIN_PIN));
     res.json({ status: true, queued: true });
 });
 
@@ -1023,8 +1257,9 @@ app.get('/api/router-sync.rsc', (req, res) => {
     const routerId = (req.query.router || 'main').toString().trim() || 'main';
     const q = getRouterQueue(routerId);
     q.lastSync = Date.now();
+    const needTelemetry = Date.now() - (q.lastTelemetryAt || 0) >= 15000;
 
-    if (q.roamingConfigured && q.users.length === 0 && q.commands.length === 0) {
+    if (q.roamingConfigured && q.users.length === 0 && q.commands.length === 0 && !needTelemetry) {
         res.setHeader('Content-Type', 'text/plain');
         return res.send('# NovaLink: No pending users\r\n');
     }
@@ -1068,6 +1303,12 @@ app.get('/api/router-sync.rsc', (req, res) => {
         const u = q.users.shift();
         const limitPart = u.limitUptime ? ` limit-uptime="${u.limitUptime}"` : '';
         script += `:do { /ip hotspot user add name="${u.code}" password="${u.code}" profile="${u.profile}"${limitPart} comment="NovaLink Sync Ref: ${u.reference}" } on-error={}\r\n`;
+    }
+
+    // 3. Push per-AP online user & Ethernet port telemetry every 15s
+    if (needTelemetry) {
+        q.lastTelemetryAt = Date.now();
+        script += `${buildApTelemetryCommand(CONFIG.ADMIN_PIN)}\r\n`;
     }
 
     console.log(`[SYNC:${routerId}] Dispatched ${count} user additions & roaming config to MikroTik.`);

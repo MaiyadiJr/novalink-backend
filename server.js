@@ -56,14 +56,56 @@ let latestRouterActiveUsers = [];
 let lastRouterHeartbeat = 0;
 let latestPortStates = {};
 let lastApTelemetryAt = 0;
+const macToPortMap = new Map();
+let lastPaystackTxSyncAt = 0;
 
 function buildApTelemetryCommand(pin) {
     return [
         `:local t "";`,
         `:foreach a in=[/ip hotspot active find] do={ :local m [/ip hotspot active get $a mac-address]; :local p ""; :do { :set p [/interface bridge host get [find where mac-address=$m bridge="bridge-hotspot"] on-interface] } on-error={}; :set t ($t . "ACT|" . [/ip hotspot active get $a user] . "|" . [/ip hotspot active get $a address] . "|" . $m . "|" . [/ip hotspot active get $a uptime] . "|" . [/ip hotspot active get $a bytes-out] . "|" . [/ip hotspot active get $a bytes-in] . "|" . $p . "\\n"); };`,
         `:foreach e in=[/interface ethernet find] do={ :set t ($t . "ETH|" . [/interface ethernet get $e name] . "|" . [/interface ethernet get $e running] . "\\n"); };`,
-        `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/api/router/ap-telemetry?pin=${pin}" http-method=post http-data=$t check-certificate=no output=none } on-error={};`
+        `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/api/router/ap-telemetry?pin=${pin}" http-method=post http-header-field="Content-Type: text/plain" http-data=$t check-certificate=no output=none } on-error={};`
     ].join(' ');
+}
+
+// Hydrate local transactions from Paystack live API (prevents data loss on ephemeral Render restarts)
+async function syncPaystackSuccessfulTransactions(force = false) {
+    if (!CONFIG.PAYSTACK_SECRET_KEY) return;
+    if (!force && Date.now() - lastPaystackTxSyncAt < 60000) return;
+    lastPaystackTxSyncAt = Date.now();
+    try {
+        const psRes = await axios.get('https://api.paystack.co/transaction', {
+            headers: { Authorization: `Bearer ${CONFIG.PAYSTACK_SECRET_KEY}` },
+            params: { status: 'success', perPage: 100 },
+            timeout: 8000
+        });
+        const list = Array.isArray(psRes.data?.data) ? psRes.data.data : [];
+        const existingByRef = new Map(store.getTransactions().map(t => [t.reference, t]));
+        for (const tx of list) {
+            if (!tx || !tx.reference) continue;
+            const prev = existingByRef.get(tx.reference);
+            const pkg = tx.metadata?.package || prev?.package || '1-Hour-3Mbps';
+            const profile = PROFILE_MAP[pkg] || prev?.profile || pkg;
+            const paidAt = tx.paid_at || tx.created_at || new Date().toISOString();
+            store.addTransaction({
+                reference: tx.reference,
+                amount: (Number(tx.amount) || 0) / 100,
+                channel: tx.channel || prev?.channel || 'Paystack',
+                customer_name: tx.metadata?.name || tx.authorization?.sender_name || tx.customer?.first_name || prev?.customer_name || 'Customer',
+                customer_email: tx.customer?.email || prev?.customer_email || '',
+                customer_phone: tx.metadata?.phone || tx.customer?.phone || prev?.customer_phone || '',
+                package: pkg,
+                profile: profile,
+                voucher: prev?.voucher || '',
+                status: 'success',
+                paid_at: paidAt,
+                expires_at: prev?.expires_at || calculateExpiry(profile, new Date(paidAt).getTime()),
+                whatsapp_sent: Boolean(prev?.whatsapp_sent)
+            });
+        }
+    } catch (e) {
+        console.error('[PAYSTACK-SYNC] Could not hydrate transactions:', e.message);
+    }
 }
 
 // MikroTik Profile Map to ensure exact match with RouterOS profiles
@@ -722,7 +764,11 @@ app.post('/api/router/heartbeat', (req, res) => {
         return res.status(401).send('# Unauthorized PIN\r\n');
     }
     if (Array.isArray(req.body?.users)) {
-        latestRouterActiveUsers = req.body.users;
+        latestRouterActiveUsers = req.body.users.map(u => {
+            const mac = String(u['mac-address'] || u.mac || '').toUpperCase();
+            const knownPort = u.port || (mac ? macToPortMap.get(mac) : '') || '';
+            return { ...u, 'mac-address': mac || u['mac-address'], port: knownPort };
+        });
         lastRouterHeartbeat = Date.now();
     }
     res.json({ status: true, count: latestRouterActiveUsers.length });
@@ -811,29 +857,10 @@ app.post('/api/router/ap-telemetry', express.text({ type: '*/*', limit: '1mb' })
 
     const users = [];
     const ports = {};
+    let rawText = '';
 
     if (typeof req.body === 'string') {
-        const lines = req.body.split(/\r?\n/);
-        for (const rawLine of lines) {
-            const line = rawLine.trim();
-            if (!line) continue;
-            const parts = line.split('|');
-            if (parts[0] === 'ACT' && parts.length >= 8) {
-                users.push({
-                    user: parts[1] || 'Unknown',
-                    address: parts[2] || '',
-                    'mac-address': (parts[3] || '').toUpperCase(),
-                    uptime: parts[4] || '',
-                    'bytes-out': Number(parts[5]) || 0,
-                    'bytes-in': Number(parts[6]) || 0,
-                    port: parts[7] || ''
-                });
-            } else if (parts[0] === 'ETH' && parts.length >= 3) {
-                ports[parts[1]] = {
-                    running: parts[2] === 'true'
-                };
-            }
-        }
+        rawText = req.body;
     } else if (req.body && typeof req.body === 'object') {
         if (Array.isArray(req.body.users)) {
             req.body.users.forEach(u => users.push(u));
@@ -841,11 +868,49 @@ app.post('/api/router/ap-telemetry', express.text({ type: '*/*', limit: '1mb' })
         if (req.body.ports && typeof req.body.ports === 'object') {
             Object.assign(ports, req.body.ports);
         }
+        // Fallback: RouterOS /tool fetch without Content-Type sends form-urlencoded where the entire text is key[0]
+        if (users.length === 0 && Object.keys(ports).length === 0) {
+            const keys = Object.keys(req.body);
+            if (keys.length > 0) {
+                rawText = keys.map(k => (req.body[k] ? `${k}=${req.body[k]}` : k)).join('\n');
+            }
+        }
     }
 
-    latestRouterActiveUsers = users;
-    lastRouterHeartbeat = Date.now();
-    latestPortStates = ports;
+    if (rawText) {
+        const lines = rawText.split(/\r?\n/);
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
+            if (!line) continue;
+            const parts = line.split('|');
+            if (parts[0] === 'ACT' && parts.length >= 8) {
+                const mac = (parts[3] || '').toUpperCase();
+                const port = parts[7] || '';
+                if (mac && port) macToPortMap.set(mac, port);
+                users.push({
+                    user: parts[1] || 'Unknown',
+                    address: parts[2] || '',
+                    'mac-address': mac,
+                    uptime: parts[4] || '',
+                    'bytes-out': Number(parts[5]) || 0,
+                    'bytes-in': Number(parts[6]) || 0,
+                    port: port
+                });
+            } else if (parts[0] === 'ETH' && parts.length >= 3) {
+                ports[parts[1]] = {
+                    running: parts[2] === 'true'
+                };
+            }
+        }
+    }
+
+    if (users.length > 0 || rawText.includes('ETH|')) {
+        latestRouterActiveUsers = users;
+        lastRouterHeartbeat = Date.now();
+    }
+    if (Object.keys(ports).length > 0) {
+        latestPortStates = ports;
+    }
     lastApTelemetryAt = Date.now();
 
     res.json({ status: true, users: users.length, ports: Object.keys(ports).length });
@@ -1002,6 +1067,7 @@ app.post('/api/admin/refresh-ap-map', requireAdmin, (req, res) => {
 // Admin: Analytics & Stats
 app.get('/api/admin/stats', requireAdmin, async (req, res) => {
     try {
+        await syncPaystackSuccessfulTransactions(req.query.refresh === '1');
         const stats = store.getStats();
         const isOnline = Date.now() - lastRouterHeartbeat < 45000;
         res.json({
@@ -1020,7 +1086,8 @@ app.get('/api/admin/stats', requireAdmin, async (req, res) => {
 });
 
 // Admin: Transactions Log
-app.get('/api/admin/transactions', requireAdmin, (req, res) => {
+app.get('/api/admin/transactions', requireAdmin, async (req, res) => {
+    await syncPaystackSuccessfulTransactions(req.query.refresh === '1');
     const { search } = req.query;
     const transactions = store.getTransactions({ search });
     res.json({ status: true, count: transactions.length, transactions });
@@ -1257,7 +1324,7 @@ app.get('/api/router-sync.rsc', (req, res) => {
     const routerId = (req.query.router || 'main').toString().trim() || 'main';
     const q = getRouterQueue(routerId);
     q.lastSync = Date.now();
-    const needTelemetry = Date.now() - (q.lastTelemetryAt || 0) >= 15000;
+    const needTelemetry = Date.now() - (q.lastTelemetryAt || 0) >= 10000;
 
     if (q.roamingConfigured && q.users.length === 0 && q.commands.length === 0 && !needTelemetry) {
         res.setHeader('Content-Type', 'text/plain');
@@ -1285,6 +1352,35 @@ app.get('/api/router-sync.rsc', (req, res) => {
                 script += `:do { /ip hotspot user profile set [find where name="${p.profile}"] ${attr} } on-error={}\r\n`;
             }
         });
+        // Ensure Paystack + OPay + Nigerian 3DS/bank checkout domains are allowed in Walled Garden
+        const wgHosts = [
+            '*.opayweb.com',
+            '*.opaycheckout.com',
+            '*.opay.ng',
+            '*.operapay.com',
+            '*.opay-inc.com',
+            '*.paystackintegrations.com',
+            '*.cardinalcommerce.com',
+            '*.interswitchng.com',
+            '*.quickteller.com',
+            '*.nibss-plc.com.ng',
+            '*.cloudfront.net',
+            '*.cloudflare.com'
+        ];
+        wgHosts.forEach(host => {
+            script += `:do { :if ([:len [/ip hotspot walled-garden find where dst-host="${host}"]] = 0) do={ /ip hotspot walled-garden add dst-host="${host}" action=allow comment="NovaLink Paystack/OPay" } } on-error={}\r\n`;
+        });
+        const wgIpHosts = [
+            'cashier.opayweb.com',
+            'liveapi.opaycheckout.com',
+            'api.opaycheckout.com',
+            'opayweb.com',
+            'opaycheckout.com',
+            'opay.ng'
+        ];
+        wgIpHosts.forEach(host => {
+            script += `:do { :if ([:len [/ip hotspot walled-garden ip find where dst-host="${host}"]] = 0) do={ /ip hotspot walled-garden ip add dst-host="${host}" action=accept comment="NovaLink OPay IP" } } on-error={}\r\n`;
+        });
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/login.html" dst-path="flash/hotspot/login.html" check-certificate=no keep-result=yes } on-error={}\r\n`;
         script += `:do { /tool fetch url="https://novalink-backend-uyja.onrender.com/free-plan.js" dst-path="hotspot/free-plan.js" check-certificate=no keep-result=yes } on-error={}\r\n`;
@@ -1305,7 +1401,7 @@ app.get('/api/router-sync.rsc', (req, res) => {
         script += `:do { /ip hotspot user add name="${u.code}" password="${u.code}" profile="${u.profile}"${limitPart} comment="NovaLink Sync Ref: ${u.reference}" } on-error={}\r\n`;
     }
 
-    // 3. Push per-AP online user & Ethernet port telemetry every 15s
+    // 3. Push per-AP online user & Ethernet port telemetry every 10s
     if (needTelemetry) {
         q.lastTelemetryAt = Date.now();
         script += `${buildApTelemetryCommand(CONFIG.ADMIN_PIN)}\r\n`;
@@ -1324,5 +1420,6 @@ app.get('/', (req, res) => {
 // Start Server
 app.listen(CONFIG.PORT, () => {
     sweepExpiredVouchers();
+    syncPaystackSuccessfulTransactions(true).catch(() => {});
     console.log(`NovaLink Payment Bridge & Admin Engine running on port ${CONFIG.PORT}`);
 });

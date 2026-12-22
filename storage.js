@@ -244,6 +244,7 @@ class Store {
 
     getTransactions(query = {}) {
         let list = [...this.data.transactions];
+        list.sort((a, b) => new Date(b.paid_at || b.created_at || b.createdAt || 0).getTime() - new Date(a.paid_at || a.created_at || a.createdAt || 0).getTime());
         if (query.search) {
             const s = query.search.toLowerCase().trim();
             list = list.filter(t => 
@@ -405,43 +406,77 @@ class Store {
     getStats() {
         const now = new Date();
         const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+        const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).getTime();
+        const startOfYear = new Date(now.getFullYear(), 0, 1).getTime();
 
         let totalRevenue = 0;
         let todayRevenue = 0;
+        let monthRevenue = 0;
+        let yearRevenue = 0;
         let totalSold = 0;
         let todaySold = 0;
+        let monthSold = 0;
+        let yearSold = 0;
+
+        const dailyMap = new Map();
+        const monthlyMap = new Map();
+        const yearlyMap = new Map();
+
+        const recordSale = (amt, rawDate) => {
+            totalRevenue += amt;
+            totalSold += 1;
+            const d = new Date(rawDate || 0);
+            const ts = d.getTime();
+            if (!Number.isFinite(ts) || ts <= 0) return;
+
+            if (ts >= startOfToday) { todayRevenue += amt; todaySold += 1; }
+            if (ts >= startOfMonth) { monthRevenue += amt; monthSold += 1; }
+            if (ts >= startOfYear) { yearRevenue += amt; yearSold += 1; }
+
+            const yyyy = d.getFullYear();
+            const mm = String(d.getMonth() + 1).padStart(2, '0');
+            const dd = String(d.getDate()).padStart(2, '0');
+            const dayKey = `${yyyy}-${mm}-${dd}`;
+            const monthKey = `${yyyy}-${mm}`;
+            const yearKey = `${yyyy}`;
+
+            const addTo = (map, key) => {
+                const cur = map.get(key) || { period: key, revenue: 0, count: 0 };
+                cur.revenue += amt;
+                cur.count += 1;
+                map.set(key, cur);
+            };
+            addTo(dailyMap, dayKey);
+            addTo(monthlyMap, monthKey);
+            addTo(yearlyMap, yearKey);
+        };
 
         this.data.transactions.forEach(t => {
             if (t.status === 'success') {
-                const amt = Number(t.amount) || 0;
-                totalRevenue += amt;
-                totalSold += 1;
-                const paidTime = new Date(t.paid_at || t.createdAt || 0).getTime();
-                if (paidTime >= startOfToday) {
-                    todayRevenue += amt;
-                    todaySold += 1;
-                }
+                recordSale(Number(t.amount) || 0, t.paid_at || t.created_at || t.createdAt);
             }
         });
 
         // Also add admin-generated cash vouchers to counts
         const cashVouchers = this.data.vouchers.filter(v => v.source === 'ADMIN_CASH');
         cashVouchers.forEach(v => {
-            const amt = Number(v.price) || 0;
-            totalRevenue += amt;
-            totalSold += 1;
-            const createdTime = new Date(v.created_at || 0).getTime();
-            if (createdTime >= startOfToday) {
-                todayRevenue += amt;
-                todaySold += 1;
-            }
+            recordSale(Number(v.price) || 0, v.created_at);
         });
+
+        const sortDesc = arr => arr.sort((a, b) => b.period.localeCompare(a.period));
 
         return {
             totalRevenue,
             todayRevenue,
+            monthRevenue,
+            yearRevenue,
             totalSold,
             todaySold,
+            monthSold,
+            yearSold,
+            dailyBreakdown: sortDesc(Array.from(dailyMap.values())).slice(0, 31),
+            monthlyBreakdown: sortDesc(Array.from(monthlyMap.values())).slice(0, 12),
+            yearlyBreakdown: sortDesc(Array.from(yearlyMap.values())),
             totalVouchers: this.data.vouchers.length,
             activeVouchers: this.data.vouchers.filter(v => v.status === 'active').length,
             totalTransactions: this.data.transactions.length

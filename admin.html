@@ -298,7 +298,10 @@
                     <small class="text-secondary" id="lastUpdatedText">Live connection active</small>
                 </div>
             </div>
-            <div class="d-flex gap-2">
+            <div class="d-flex gap-2 align-items-center">
+                <button class="btn btn-outline-success btn-sm fw-bold" id="liveAutoRefreshBtn" onclick="toggleLiveAutoRefresh()">
+                    <i class="fa-solid fa-circle text-success me-1" style="font-size: 8px;"></i> Live Auto (10s)
+                </button>
                 <button class="btn btn-outline-primary btn-sm" onclick="refreshCurrentTab()">
                     <i class="fa-solid fa-arrows-rotate me-1"></i> Refresh
                 </button>
@@ -312,19 +315,9 @@
                 <div class="col-sm-6 col-xl-3">
                     <div class="card-custom kpi-card">
                         <div>
-                            <div class="kpi-lbl">Total Revenue</div>
-                            <div class="kpi-val text-primary" id="kpiTotalRevenue">₦0</div>
-                        </div>
-                        <div class="kpi-icon bg-primary-subtle text-primary">
-                            <i class="fa-solid fa-wallet"></i>
-                        </div>
-                    </div>
-                </div>
-                <div class="col-sm-6 col-xl-3">
-                    <div class="card-custom kpi-card">
-                        <div>
-                            <div class="kpi-lbl">Today's Sales</div>
+                            <div class="kpi-lbl">Today's Revenue</div>
                             <div class="kpi-val text-success" id="kpiTodayRevenue">₦0</div>
+                            <small class="text-muted" id="kpiTodaySold">0 sales today</small>
                         </div>
                         <div class="kpi-icon bg-success-subtle text-success">
                             <i class="fa-solid fa-calendar-day"></i>
@@ -334,24 +327,67 @@
                 <div class="col-sm-6 col-xl-3">
                     <div class="card-custom kpi-card">
                         <div>
-                            <div class="kpi-lbl">Vouchers Issued</div>
-                            <div class="kpi-val text-info" id="kpiTotalSold">0</div>
+                            <div class="kpi-lbl">This Month</div>
+                            <div class="kpi-val text-primary" id="kpiMonthRevenue">₦0</div>
+                            <small class="text-muted" id="kpiMonthSold">0 sales this month</small>
                         </div>
-                        <div class="kpi-icon bg-info-subtle text-info">
-                            <i class="fa-solid fa-ticket"></i>
+                        <div class="kpi-icon bg-primary-subtle text-primary">
+                            <i class="fa-solid fa-calendar-days"></i>
                         </div>
                     </div>
                 </div>
                 <div class="col-sm-6 col-xl-3">
                     <div class="card-custom kpi-card">
                         <div>
-                            <div class="kpi-lbl">Live Hotspot Users</div>
+                            <div class="kpi-lbl">This Year</div>
+                            <div class="kpi-val text-info" id="kpiYearRevenue">₦0</div>
+                            <small class="text-muted" id="kpiTotalRevenueSub">All-Time: <strong id="kpiTotalRevenue">₦0</strong> (<span id="kpiTotalSold">0</span>)</small>
+                        </div>
+                        <div class="kpi-icon bg-info-subtle text-info">
+                            <i class="fa-solid fa-chart-column"></i>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-sm-6 col-xl-3">
+                    <div class="card-custom kpi-card" style="cursor:pointer;" onclick="switchTab('ap-map')" title="View live users per Access Point">
+                        <div>
+                            <div class="kpi-lbl">Real-Time Online Users</div>
                             <div class="kpi-val text-warning" id="kpiActiveUsers">0</div>
+                            <small class="text-success" id="kpiLivePulseText"><i class="fa-solid fa-circle me-1" style="font-size: 7px;"></i> Updating live</small>
                         </div>
                         <div class="kpi-icon bg-warning-subtle text-warning">
                             <i class="fa-solid fa-wifi"></i>
                         </div>
                     </div>
+                </div>
+            </div>
+
+            <!-- REVENUE BREAKDOWN (DAILY / MONTHLY / YEARLY) -->
+            <div class="card-custom p-4 mb-4">
+                <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                    <div>
+                        <h5 class="fw-bold mb-0"><i class="fa-solid fa-coins text-success me-2"></i> Revenue Breakdown (Daily / Monthly / Yearly)</h5>
+                        <small class="text-secondary">Automatically synced with Paystack live sales + cash vouchers</small>
+                    </div>
+                    <div class="btn-group btn-group-sm" id="revBreakdownTabs">
+                        <button type="button" class="btn btn-primary" onclick="setRevenueBreakdownMode('daily', this)">Daily</button>
+                        <button type="button" class="btn btn-outline-primary" onclick="setRevenueBreakdownMode('monthly', this)">Monthly</button>
+                        <button type="button" class="btn btn-outline-primary" onclick="setRevenueBreakdownMode('yearly', this)">Yearly</button>
+                    </div>
+                </div>
+                <div class="table-responsive" style="max-height: 220px; overflow-y: auto;">
+                    <table class="table table-sm table-hover mb-0">
+                        <thead>
+                            <tr>
+                                <th>Period</th>
+                                <th>Transactions / Sales</th>
+                                <th class="text-end">Total Revenue</th>
+                            </tr>
+                        </thead>
+                        <tbody id="revenueBreakdownBody">
+                            <tr><td colspan="3" class="text-center py-3 text-muted">Loading revenue history...</td></tr>
+                        </tbody>
+                    </table>
                 </div>
             </div>
 
@@ -1001,33 +1037,100 @@
             else if (currentTab === 'network') loadNetworkStatus();
         }
 
+        let liveAutoRefreshEnabled = true;
+        let liveAutoRefreshTimer = null;
+        let latestStatsCache = null;
+        let revBreakdownMode = 'daily';
+
+        function toggleLiveAutoRefresh() {
+            liveAutoRefreshEnabled = !liveAutoRefreshEnabled;
+            const btn = document.getElementById('liveAutoRefreshBtn');
+            if (btn) {
+                btn.className = liveAutoRefreshEnabled ? 'btn btn-outline-success btn-sm fw-bold' : 'btn btn-outline-secondary btn-sm';
+                btn.innerHTML = liveAutoRefreshEnabled
+                    ? '<i class="fa-solid fa-circle text-success me-1" style="font-size: 8px;"></i> Live Auto (10s)'
+                    : '<i class="fa-solid fa-pause me-1"></i> Live Paused';
+            }
+        }
+
+        function startLiveAutoRefreshLoop() {
+            if (liveAutoRefreshTimer) clearInterval(liveAutoRefreshTimer);
+            liveAutoRefreshTimer = setInterval(() => {
+                if (!liveAutoRefreshEnabled || !adminPin || document.hidden) return;
+                if (typeof draggingApId !== 'undefined' && draggingApId) return;
+                if (currentTab === 'overview') loadOverview(true);
+                else if (currentTab === 'active-users') loadActiveUsers();
+                else if (currentTab === 'ap-map') loadApCoverage();
+            }, 10000);
+        }
+
+        function setRevenueBreakdownMode(mode, btnEl) {
+            revBreakdownMode = mode;
+            if (btnEl && btnEl.parentElement) {
+                btnEl.parentElement.querySelectorAll('button').forEach(b => {
+                    b.classList.remove('btn-primary');
+                    b.classList.add('btn-outline-primary');
+                });
+                btnEl.classList.remove('btn-outline-primary');
+                btnEl.classList.add('btn-primary');
+            }
+            renderRevenueBreakdown();
+        }
+
+        function renderRevenueBreakdown() {
+            const tbody = document.getElementById('revenueBreakdownBody');
+            if (!tbody || !latestStatsCache) return;
+            const key = revBreakdownMode === 'yearly' ? 'yearlyBreakdown' : (revBreakdownMode === 'monthly' ? 'monthlyBreakdown' : 'dailyBreakdown');
+            const rows = latestStatsCache[key] || [];
+            if (!rows.length) {
+                tbody.innerHTML = '<tr><td colspan="3" class="text-center py-3 text-muted">No revenue recorded for this period yet.</td></tr>';
+                return;
+            }
+            tbody.innerHTML = rows.map(r => `
+                <tr>
+                    <td class="fw-semibold">${escapeHtml(r.period)}</td>
+                    <td><span class="badge bg-light text-dark border">${r.count} sale${r.count === 1 ? '' : 's'}</span></td>
+                    <td class="text-end fw-bold text-success">₦${Number(r.revenue || 0).toLocaleString()}</td>
+                </tr>
+            `).join('');
+        }
+
         function loadAllData() {
             loadOverview();
             loadPlans();
+            startLiveAutoRefreshLoop();
         }
 
         // 1. OVERVIEW
-        async function loadOverview() {
+        async function loadOverview(isAuto = false) {
             try {
-                const statsRes = await fetch(`${API_BASE}/api/admin/stats?pin=${adminPin}`);
+                const statsRes = await fetch(`${API_BASE}/api/admin/stats?pin=${encodeURIComponent(adminPin)}`);
                 const statsData = await statsRes.json();
                 if (statsData.status && statsData.stats) {
                     const s = statsData.stats;
+                    latestStatsCache = s;
                     document.getElementById('kpiTotalRevenue').innerText = `₦${(s.totalRevenue || 0).toLocaleString()}`;
                     document.getElementById('kpiTodayRevenue').innerText = `₦${(s.todayRevenue || 0).toLocaleString()}`;
+                    document.getElementById('kpiTodaySold').innerText = `${s.todaySold || 0} sales today`;
+                    document.getElementById('kpiMonthRevenue').innerText = `₦${(s.monthRevenue || 0).toLocaleString()}`;
+                    document.getElementById('kpiMonthSold').innerText = `${s.monthSold || 0} sales this month`;
+                    document.getElementById('kpiYearRevenue').innerText = `₦${(s.yearRevenue || 0).toLocaleString()}`;
                     document.getElementById('kpiTotalSold').innerText = s.totalSold || 0;
                     document.getElementById('kpiActiveUsers').innerText = s.activeHotspotUsers || 0;
+                    const updatedEl = document.getElementById('lastUpdatedText');
+                    if (updatedEl) updatedEl.innerText = `Live updated ${new Date().toLocaleTimeString()}`;
+                    renderRevenueBreakdown();
                 }
 
                 // Recent Transactions
-                const txRes = await fetch(`${API_BASE}/api/admin/transactions?pin=${adminPin}`);
+                const txRes = await fetch(`${API_BASE}/api/admin/transactions?pin=${encodeURIComponent(adminPin)}`);
                 const txData = await txRes.json();
                 if (txData.status && txData.transactions) {
                     allTransactions = txData.transactions;
-                    renderOverviewRecentTx(allTransactions.slice(0, 5));
+                    renderOverviewRecentTx(allTransactions.slice(0, 10));
                 }
             } catch (e) {
-                console.error(e);
+                if (!isAuto) console.error(e);
             }
         }
 
